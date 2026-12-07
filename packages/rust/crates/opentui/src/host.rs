@@ -838,7 +838,7 @@ impl Host {
             }
         }
         if is_capability_response(reply) || (self.expecting_replies && is_cursor_report(reply)) {
-            // A rejected reply is consumed without effect, as in Core.
+            // A rejected reply falls through to the app instead of vanishing, as in Core.
             if self.session.control(Control::CapabilityResponse(reply)).is_ok() {
                 self.force_next_frame = true;
                 if is_cursor_report(reply)
@@ -850,8 +850,10 @@ impl Host {
                     )]
                     let _ = split.cursor_reported();
                 }
+                return;
             }
         }
+        events.push(Event::Reply(reply.to_vec()));
     }
 
     /// Handles signals, or a remote terminal's resizes and requests to end, which it reports the same way.
@@ -1250,6 +1252,40 @@ mod tests {
         }
     }
 
+    // Expected: a reply that no built-in handling consumes reaches the app, which is how an OSC 72 drag reply gets
+    // through. The app reads it whole, terminator included.
+    #[test]
+    fn an_unhandled_reply_reaches_the_app() {
+        let (terminal, link) = RemoteTerminal::new(RemoteOptions::default(), || {}).expect("create a terminal");
+        let options = HostOptions { capability_window: Duration::ZERO, ..HostOptions::default() };
+        let mut host = Host::start_remote(terminal, options).expect("start the host");
+        let input = b"\x1b]72;t=o:x=1\x1b\\";
+        let mut events = Vec::new();
+        link.send_input(input);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while events.is_empty() && Instant::now() < deadline {
+            host.poll(Some(deadline), &mut events).expect("read the reply");
+        }
+        assert!(events.iter().any(|event| matches!(event, Event::Reply(bytes) if bytes == input)), "{events:?}");
+    }
+
+    // Expected, as in Core: the theme colour the built-in handling consumes stays a colour and never reaches the app
+    // as a raw reply.
+    #[test]
+    fn a_theme_color_reply_stays_a_color() {
+        let (terminal, link) = RemoteTerminal::new(RemoteOptions::default(), || {}).expect("create a terminal");
+        let options = HostOptions { capability_window: Duration::ZERO, ..HostOptions::default() };
+        let mut host = Host::start_remote(terminal, options).expect("start the host");
+        let mut events = Vec::new();
+        link.send_input(b"\x1b]11;rgb:00/00/00\x1b\\");
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while events.is_empty() && Instant::now() < deadline {
+            host.poll(Some(deadline), &mut events).expect("read the reply");
+        }
+        assert!(events.iter().any(|event| matches!(event, Event::Color(_))), "{events:?}");
+        assert!(!events.iter().any(|event| matches!(event, Event::Reply(_))), "{events:?}");
+    }
+
     #[test]
     fn sizes_fit_the_cell_limit() {
         assert_eq!(fit((80, 24), 512 * 512), (80, 24));
@@ -1267,8 +1303,21 @@ mod tests {
         let escape = Event::Key(KeyEvent::new(KeyCode::Escape, Modifiers::NONE));
         // With no window, expectations never change, so `poll` itself ends a lone Escape before the end of input.
         for (input, window, late, end, expected) in [
-            (b"\x1b\x1b[?62".as_slice(), 300, b"".as_slice(), (|_| {}) as fn(&RemoteLink), vec![escape.clone()]),
-            (b"\x1b\x1b[?62", 300, b"", RemoteLink::disconnect, vec![escape.clone(), Event::Terminate]),
+            // After the window, the reply that no handling consumed (`ESC [ ? 6 2`) reaches the app as a raw reply.
+            (
+                b"\x1b\x1b[?62".as_slice(),
+                300,
+                b"".as_slice(),
+                (|_| {}) as fn(&RemoteLink),
+                vec![escape.clone(), Event::Reply(b"\x1b[?62".to_vec())],
+            ),
+            (
+                b"\x1b\x1b[?62",
+                300,
+                b"",
+                RemoteLink::disconnect,
+                vec![escape.clone(), Event::Reply(b"\x1b[?62".to_vec()), Event::Terminate],
+            ),
             (b"\x1b", 0, b"", RemoteLink::disconnect, vec![escape, Event::Terminate]),
             // Input that comes with a request to end is reported first; `poll` once handled signals before input.
             (b"", 0, b"a", RemoteLink::terminate, vec![Event::Key(KeyCode::Char('a').into()), Event::Terminate]),
@@ -1322,7 +1371,11 @@ mod tests {
             host.poll(Some(polled + Duration::from_secs(2)), &mut events).expect("poll in the window");
         }
         assert!(polled.elapsed() < Duration::from_secs(1), "poll waited past the reply window");
-        assert_eq!(events, [Event::Key(KeyEvent::new(KeyCode::Escape, Modifiers::NONE))]);
+        // The partial reply matches no pixel size, so it reaches the app raw once its window ends.
+        assert_eq!(
+            events,
+            [Event::Key(KeyEvent::new(KeyCode::Escape, Modifiers::NONE)), Event::Reply(b"\x1b[4;700;".to_vec()),]
+        );
         for (unanswered, width, query) in [(1, 100, true), (super::PIXEL_QUERIES_MAX, 120, false)] {
             host.pixel_queries = unanswered;
             host.pixel_reply_until = None;

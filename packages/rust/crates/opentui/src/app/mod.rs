@@ -259,6 +259,7 @@ struct AppHandlers {
     key_capture: Callbacks<KeyEvent>,
     key: Callbacks<KeyEvent>,
     paste: Callbacks<str>,
+    reply: Callbacks<Vec<u8>>,
     mouse: Callbacks<MouseEvent>,
     resize: Callbacks<(u16, u16)>,
     pixel_resolution: Callbacks<PixelResolution>,
@@ -677,6 +678,12 @@ impl App {
         &self.0.session
     }
 
+    /// Queues raw bytes for the terminal, as one atomic write. Returns `false` when the session rejects the write,
+    /// which the error is reported for. Bytes queued here reach the terminal with the next output.
+    pub fn write(&self, bytes: &[u8]) -> bool {
+        self.report(self.0.session.write(bytes)).is_some()
+    }
+
     /// The Session. A detached app first copies its parent's terminal state, so a text node made now measures as the
     /// parent draws. Not while a frame runs, which native code rejects; `Scrollback` copies before each frame.
     pub(crate) fn synced_session(&self) -> &Session {
@@ -905,6 +912,12 @@ impl App {
         self.0.handlers.paste.add(move |cx, text: &str| handler(cx, text))
     }
 
+    /// Handles a complete terminal reply or escape sequence that no built-in handling consumed, such as an OSC reply
+    /// for a protocol this crate does not speak.
+    pub fn on_reply(&self, mut handler: impl FnMut(&mut Cx<'_>, &[u8]) + 'static) -> HandlerId {
+        self.0.handlers.reply.add(move |cx, bytes: &Vec<u8>| handler(cx, bytes))
+    }
+
     /// Handles mouse events no widget consumed.
     pub fn on_mouse(&self, handler: impl FnMut(&mut Cx<'_>, &MouseEvent) + 'static) -> HandlerId {
         self.0.handlers.mouse.add(handler)
@@ -966,6 +979,7 @@ impl App {
         handlers.key_capture.remove(id)
             || handlers.key.remove(id)
             || handlers.paste.remove(id)
+            || handlers.reply.remove(id)
             || handlers.mouse.remove(id)
             || handlers.resize.remove(id)
             || handlers.pixel_resolution.remove(id)
@@ -1173,6 +1187,7 @@ impl App {
         match event {
             Event::Key(key) => self.dispatch_key(&key),
             Event::Paste(text) => self.dispatch_paste(&text),
+            Event::Reply(bytes) => self.0.handlers.reply.emit(&mut Cx::new(self), &bytes),
             Event::Mouse(mouse) => self.dispatch_mouse(&mouse),
             Event::Focus(focused) => self.0.handlers.terminal_focus.emit(&mut Cx::new(self), &focused),
             Event::Resize { width, height } => {
@@ -1943,5 +1958,35 @@ impl KeyEvent {
             }
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::input::Event;
+    use crate::testing::TestApp;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    #[test]
+    fn a_reply_reaches_an_on_reply_handler() {
+        let app = TestApp::new(20, 4);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&seen);
+        app.app().on_reply(move |_, bytes| sink.borrow_mut().extend_from_slice(bytes));
+        let bytes = b"\x1b]72;t=o:x=1\x1b\\".to_vec();
+        app.event(Event::Reply(bytes.clone()));
+        assert_eq!(*seen.borrow(), bytes);
+    }
+
+    #[test]
+    fn a_removed_reply_handler_stops_seeing_replies() {
+        let app = TestApp::new(20, 4);
+        let seen = Rc::new(RefCell::new(0_usize));
+        let count = Rc::clone(&seen);
+        let id = app.app().on_reply(move |_, _| *count.borrow_mut() += 1);
+        assert!(app.app().remove_handler(id));
+        app.event(Event::Reply(b"\x1b]72;t=r:o=0\x1b\\".to_vec()));
+        assert_eq!(*seen.borrow(), 0);
     }
 }

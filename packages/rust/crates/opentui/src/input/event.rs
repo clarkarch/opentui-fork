@@ -12,6 +12,8 @@ pub enum Event {
     /// [`decode_paste_bytes`](super::decode_paste_bytes) and keeps escape sequences; see
     /// [`strip_ansi_sequences`](super::strip_ansi_sequences).
     Paste(String),
+    /// A complete terminal reply or escape sequence that no built-in handling consumed.
+    Reply(Vec<u8>),
     /// The terminal window gained (`true`) or lost focus.
     Focus(bool),
     /// The terminal changed size, in cells.
