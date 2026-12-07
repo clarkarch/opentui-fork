@@ -71,6 +71,10 @@ import {
   Wrap2
 } from "./chunk-node-vnx9xb44.js";
 
+// src/Renderable.ts
+import { EventEmitter as EventEmitter4 } from "events";
+import util from "node:util";
+
 // src/lib/border.ts
 var VALID_BORDER_STYLES = ["single", "double", "rounded", "heavy"];
 function isValidBorderStyle2(value) {
@@ -180,7 +184,6 @@ var BorderCharArrays2 = {
   rounded: borderCharsToArray2(BorderChars2.rounded),
   heavy: borderCharsToArray2(BorderChars2.heavy)
 };
-
 // src/lib/KeyHandler.ts
 import { EventEmitter } from "events";
 
@@ -3287,7 +3290,6 @@ function renderFontToFrameBuffer2(buffer, {
     height: fontDef.lines
   };
 }
-
 // src/lib/hast-styled-text.ts
 function hastToTextChunks(node, syntaxStyle, parentStyles = []) {
   const chunks = [];
@@ -3319,7 +3321,6 @@ function hastToStyledText2(hast, syntaxStyle) {
   const chunks = hastToTextChunks(hast, syntaxStyle);
   return new StyledText2(chunks);
 }
-
 // src/lib/clock.ts
 class SystemClock2 {
   now() {
@@ -3341,7 +3342,6 @@ class SystemClock2 {
     globalThis.clearInterval(handle);
   }
 }
-
 // src/lib/parse.keypress.ts
 import { Buffer as Buffer3 } from "node:buffer";
 
@@ -3885,7 +3885,6 @@ function parseKeypress2(s = "", options = {}) {
     parser.destroy();
   }
 }
-
 // src/lib/scroll-acceleration.ts
 class LinearScrollAccel2 {
   tick(_now) {
@@ -3934,7 +3933,6 @@ class MacOSScrollAccel2 {
     this.velocityHistory = [];
   }
 }
-
 // src/lib/yoga.options.ts
 function parseAlignment(value, fallback) {
   switch (value?.toLowerCase()) {
@@ -4196,7 +4194,6 @@ function parseWrap2(value) {
       return Wrap2.NoWrap;
   }
 }
-
 // src/lib/selection.ts
 class SelectionAnchor {
   renderable;
@@ -4389,7 +4386,206 @@ class ASCIIFontSelectionHelper2 {
     return previousSelection?.start !== this.localSelection?.start || previousSelection?.end !== this.localSelection?.end;
   }
 }
-
+// src/lib/tree-sitter-styled-text.ts
+registerEnvVar2({ name: "OTUI_TS_STYLE_WARN", default: false, description: "Enable warnings for missing syntax styles" });
+function getSpecificity(group) {
+  return group.split(".").length;
+}
+function shouldSuppressInInjection(group, meta) {
+  if (meta?.isInjection) {
+    return false;
+  }
+  return group === "markup.raw.block";
+}
+function treeSitterToTextChunks2(content, highlights, syntaxStyle, options) {
+  const chunks = [];
+  const ranges = options?.ranges;
+  const defaultStyle = syntaxStyle.getStyle("default");
+  const concealEnabled = options?.enabled ?? true;
+  const baseStyle = options?.baseHighlight ? syntaxStyle.getStyle(options.baseHighlight) : undefined;
+  const injectionContainerRanges = [];
+  const boundaries = [];
+  for (let i = 0;i < highlights.length; i++) {
+    const [start, end, , meta] = highlights[i];
+    if (start === end)
+      continue;
+    if (meta?.containsInjection) {
+      injectionContainerRanges.push({ start, end });
+    }
+    boundaries.push({ offset: start, type: "start", highlightIndex: i });
+    boundaries.push({ offset: end, type: "end", highlightIndex: i });
+  }
+  boundaries.sort((a, b) => {
+    if (a.offset !== b.offset)
+      return a.offset - b.offset;
+    if (a.type === "end" && b.type === "start")
+      return -1;
+    if (a.type === "start" && b.type === "end")
+      return 1;
+    return 0;
+  });
+  const activeHighlights = new Set;
+  let currentOffset = 0;
+  for (let i = 0;i < boundaries.length; i++) {
+    const boundary = boundaries[i];
+    if (currentOffset < boundary.offset && activeHighlights.size > 0) {
+      const segmentText = content.slice(currentOffset, boundary.offset);
+      const activeGroups = [];
+      for (const idx of activeHighlights) {
+        const [, , group, meta] = highlights[idx];
+        activeGroups.push({ group, meta, index: idx });
+      }
+      const concealHighlight = concealEnabled ? activeGroups.find((h) => h.meta?.conceal !== undefined || h.group === "conceal" || h.group.startsWith("conceal.")) : undefined;
+      if (concealHighlight) {
+        let replacementText = "";
+        if (concealHighlight.meta?.conceal !== undefined) {
+          replacementText = concealHighlight.meta.conceal;
+        } else if (concealHighlight.group === "conceal.with.space") {
+          replacementText = " ";
+        }
+        if (replacementText) {
+          chunks.push({
+            __isChunk: true,
+            text: replacementText,
+            fg: defaultStyle?.fg,
+            bg: defaultStyle?.bg,
+            attributes: createTextAttributes2(defaultStyle)
+          });
+          ranges?.push({ start: currentOffset, end: boundary.offset });
+        }
+      } else {
+        const insideInjectionContainer = injectionContainerRanges.some((range) => currentOffset >= range.start && currentOffset < range.end);
+        const validGroups = activeGroups.filter((h) => {
+          if (insideInjectionContainer && shouldSuppressInInjection(h.group, h.meta)) {
+            return false;
+          }
+          return true;
+        });
+        const sortedGroups = validGroups.sort((a, b) => {
+          const aSpec = getSpecificity(a.group);
+          const bSpec = getSpecificity(b.group);
+          if (aSpec !== bSpec)
+            return aSpec - bSpec;
+          return a.index - b.index;
+        });
+        const mergedStyle = baseStyle ? { ...baseStyle } : {};
+        for (const { group } of sortedGroups) {
+          let styleForGroup = syntaxStyle.getStyle(group);
+          if (!styleForGroup && group.includes(".")) {
+            const baseName = group.split(".")[0];
+            styleForGroup = syntaxStyle.getStyle(baseName);
+          }
+          if (styleForGroup) {
+            for (const [field, value] of Object.entries(styleForGroup)) {
+              if (value !== undefined)
+                Reflect.set(mergedStyle, field, value);
+            }
+          } else {
+            if (group.includes(".")) {
+              const baseName = group.split(".")[0];
+              if (env2.OTUI_TS_STYLE_WARN) {
+                console.warn(`Syntax style not found for group "${group}" or base scope "${baseName}", using default style`);
+              }
+            } else {
+              if (env2.OTUI_TS_STYLE_WARN) {
+                console.warn(`Syntax style not found for group "${group}", using default style`);
+              }
+            }
+          }
+        }
+        const merged = Object.keys(mergedStyle).length > 0;
+        const finalStyle = merged ? mergedStyle : defaultStyle;
+        const strikes = (group) => group === "markup.strikethrough" && !syntaxStyle.getRegisteredNames().some((name) => name === group || name === "markup");
+        options?.names?.push(merged ? sortedGroups.flatMap(({ group }) => strikes(group) ? ["default", group] : [group]) : ["default"]);
+        chunks.push({
+          __isChunk: true,
+          text: segmentText,
+          fg: finalStyle?.fg,
+          bg: finalStyle?.bg,
+          attributes: createTextAttributes2(finalStyle)
+        });
+        ranges?.push({ start: currentOffset, end: boundary.offset });
+      }
+    } else if (currentOffset < boundary.offset) {
+      const text = content.slice(currentOffset, boundary.offset);
+      const style = baseStyle ?? defaultStyle;
+      options?.names?.push(["default"]);
+      chunks.push({
+        __isChunk: true,
+        text,
+        fg: style?.fg,
+        bg: style?.bg,
+        attributes: createTextAttributes2(style)
+      });
+      ranges?.push({ start: currentOffset, end: boundary.offset });
+    }
+    if (boundary.type === "start") {
+      activeHighlights.add(boundary.highlightIndex);
+    } else {
+      activeHighlights.delete(boundary.highlightIndex);
+      if (concealEnabled) {
+        const [, , group, meta] = highlights[boundary.highlightIndex];
+        if (meta?.concealLines !== undefined) {
+          if (boundary.offset < content.length && content[boundary.offset] === `
+`) {
+            currentOffset = boundary.offset + 1;
+            continue;
+          }
+        }
+        if (meta?.conceal !== undefined) {
+          if (meta.conceal === " ") {
+            if (boundary.offset < content.length && content[boundary.offset] === " ") {
+              currentOffset = boundary.offset + 1;
+              continue;
+            }
+          } else if (meta.conceal === "" && group === "conceal" && !meta.isInjection) {
+            if (boundary.offset < content.length && content[boundary.offset] === " ") {
+              currentOffset = boundary.offset + 1;
+              continue;
+            }
+          }
+        }
+      }
+    }
+    currentOffset = boundary.offset;
+  }
+  if (currentOffset < content.length) {
+    const text = content.slice(currentOffset);
+    const style = baseStyle ?? defaultStyle;
+    options?.names?.push(["default"]);
+    chunks.push({
+      __isChunk: true,
+      text,
+      fg: style?.fg,
+      bg: style?.bg,
+      attributes: createTextAttributes2(style)
+    });
+    ranges?.push({ start: currentOffset, end: content.length });
+  }
+  return chunks;
+}
+async function treeSitterToStyledText2(content, filetype, syntaxStyle, client, options) {
+  const result = await client.highlightOnce(content, filetype);
+  if (result.highlights && result.highlights.length > 0 || options?.baseHighlight) {
+    const chunks = treeSitterToTextChunks2(content, result.highlights ?? [], syntaxStyle, {
+      enabled: options?.conceal?.enabled ?? true,
+      baseHighlight: options?.baseHighlight
+    });
+    return new StyledText2(chunks);
+  } else {
+    const defaultStyle = syntaxStyle.mergeStyles("default");
+    const chunks = [
+      {
+        __isChunk: true,
+        text: content,
+        fg: defaultStyle.fg,
+        bg: defaultStyle.bg,
+        attributes: defaultStyle.attributes
+      }
+    ];
+    return new StyledText2(chunks);
+  }
+}
 // src/lib/tree-sitter/client.ts
 import { EventEmitter as EventEmitter2 } from "events";
 
@@ -5144,207 +5340,6 @@ class TreeSitterClient2 extends EventEmitter2 {
   }
 }
 
-// src/lib/tree-sitter-styled-text.ts
-registerEnvVar2({ name: "OTUI_TS_STYLE_WARN", default: false, description: "Enable warnings for missing syntax styles" });
-function getSpecificity(group) {
-  return group.split(".").length;
-}
-function shouldSuppressInInjection(group, meta) {
-  if (meta?.isInjection) {
-    return false;
-  }
-  return group === "markup.raw.block";
-}
-function treeSitterToTextChunks2(content, highlights, syntaxStyle, options) {
-  const chunks = [];
-  const ranges = options?.ranges;
-  const defaultStyle = syntaxStyle.getStyle("default");
-  const concealEnabled = options?.enabled ?? true;
-  const baseStyle = options?.baseHighlight ? syntaxStyle.getStyle(options.baseHighlight) : undefined;
-  const injectionContainerRanges = [];
-  const boundaries = [];
-  for (let i = 0;i < highlights.length; i++) {
-    const [start, end, , meta] = highlights[i];
-    if (start === end)
-      continue;
-    if (meta?.containsInjection) {
-      injectionContainerRanges.push({ start, end });
-    }
-    boundaries.push({ offset: start, type: "start", highlightIndex: i });
-    boundaries.push({ offset: end, type: "end", highlightIndex: i });
-  }
-  boundaries.sort((a, b) => {
-    if (a.offset !== b.offset)
-      return a.offset - b.offset;
-    if (a.type === "end" && b.type === "start")
-      return -1;
-    if (a.type === "start" && b.type === "end")
-      return 1;
-    return 0;
-  });
-  const activeHighlights = new Set;
-  let currentOffset = 0;
-  for (let i = 0;i < boundaries.length; i++) {
-    const boundary = boundaries[i];
-    if (currentOffset < boundary.offset && activeHighlights.size > 0) {
-      const segmentText = content.slice(currentOffset, boundary.offset);
-      const activeGroups = [];
-      for (const idx of activeHighlights) {
-        const [, , group, meta] = highlights[idx];
-        activeGroups.push({ group, meta, index: idx });
-      }
-      const concealHighlight = concealEnabled ? activeGroups.find((h) => h.meta?.conceal !== undefined || h.group === "conceal" || h.group.startsWith("conceal.")) : undefined;
-      if (concealHighlight) {
-        let replacementText = "";
-        if (concealHighlight.meta?.conceal !== undefined) {
-          replacementText = concealHighlight.meta.conceal;
-        } else if (concealHighlight.group === "conceal.with.space") {
-          replacementText = " ";
-        }
-        if (replacementText) {
-          chunks.push({
-            __isChunk: true,
-            text: replacementText,
-            fg: defaultStyle?.fg,
-            bg: defaultStyle?.bg,
-            attributes: createTextAttributes2(defaultStyle)
-          });
-          ranges?.push({ start: currentOffset, end: boundary.offset });
-        }
-      } else {
-        const insideInjectionContainer = injectionContainerRanges.some((range) => currentOffset >= range.start && currentOffset < range.end);
-        const validGroups = activeGroups.filter((h) => {
-          if (insideInjectionContainer && shouldSuppressInInjection(h.group, h.meta)) {
-            return false;
-          }
-          return true;
-        });
-        const sortedGroups = validGroups.sort((a, b) => {
-          const aSpec = getSpecificity(a.group);
-          const bSpec = getSpecificity(b.group);
-          if (aSpec !== bSpec)
-            return aSpec - bSpec;
-          return a.index - b.index;
-        });
-        const mergedStyle = baseStyle ? { ...baseStyle } : {};
-        for (const { group } of sortedGroups) {
-          let styleForGroup = syntaxStyle.getStyle(group);
-          if (!styleForGroup && group.includes(".")) {
-            const baseName = group.split(".")[0];
-            styleForGroup = syntaxStyle.getStyle(baseName);
-          }
-          if (styleForGroup) {
-            for (const [field, value] of Object.entries(styleForGroup)) {
-              if (value !== undefined)
-                Reflect.set(mergedStyle, field, value);
-            }
-          } else {
-            if (group.includes(".")) {
-              const baseName = group.split(".")[0];
-              if (env2.OTUI_TS_STYLE_WARN) {
-                console.warn(`Syntax style not found for group "${group}" or base scope "${baseName}", using default style`);
-              }
-            } else {
-              if (env2.OTUI_TS_STYLE_WARN) {
-                console.warn(`Syntax style not found for group "${group}", using default style`);
-              }
-            }
-          }
-        }
-        const merged = Object.keys(mergedStyle).length > 0;
-        const finalStyle = merged ? mergedStyle : defaultStyle;
-        const strikes = (group) => group === "markup.strikethrough" && !syntaxStyle.getRegisteredNames().some((name) => name === group || name === "markup");
-        options?.names?.push(merged ? sortedGroups.flatMap(({ group }) => strikes(group) ? ["default", group] : [group]) : ["default"]);
-        chunks.push({
-          __isChunk: true,
-          text: segmentText,
-          fg: finalStyle?.fg,
-          bg: finalStyle?.bg,
-          attributes: createTextAttributes2(finalStyle)
-        });
-        ranges?.push({ start: currentOffset, end: boundary.offset });
-      }
-    } else if (currentOffset < boundary.offset) {
-      const text = content.slice(currentOffset, boundary.offset);
-      const style = baseStyle ?? defaultStyle;
-      options?.names?.push(["default"]);
-      chunks.push({
-        __isChunk: true,
-        text,
-        fg: style?.fg,
-        bg: style?.bg,
-        attributes: createTextAttributes2(style)
-      });
-      ranges?.push({ start: currentOffset, end: boundary.offset });
-    }
-    if (boundary.type === "start") {
-      activeHighlights.add(boundary.highlightIndex);
-    } else {
-      activeHighlights.delete(boundary.highlightIndex);
-      if (concealEnabled) {
-        const [, , group, meta] = highlights[boundary.highlightIndex];
-        if (meta?.concealLines !== undefined) {
-          if (boundary.offset < content.length && content[boundary.offset] === `
-`) {
-            currentOffset = boundary.offset + 1;
-            continue;
-          }
-        }
-        if (meta?.conceal !== undefined) {
-          if (meta.conceal === " ") {
-            if (boundary.offset < content.length && content[boundary.offset] === " ") {
-              currentOffset = boundary.offset + 1;
-              continue;
-            }
-          } else if (meta.conceal === "" && group === "conceal" && !meta.isInjection) {
-            if (boundary.offset < content.length && content[boundary.offset] === " ") {
-              currentOffset = boundary.offset + 1;
-              continue;
-            }
-          }
-        }
-      }
-    }
-    currentOffset = boundary.offset;
-  }
-  if (currentOffset < content.length) {
-    const text = content.slice(currentOffset);
-    const style = baseStyle ?? defaultStyle;
-    options?.names?.push(["default"]);
-    chunks.push({
-      __isChunk: true,
-      text,
-      fg: style?.fg,
-      bg: style?.bg,
-      attributes: createTextAttributes2(style)
-    });
-    ranges?.push({ start: currentOffset, end: content.length });
-  }
-  return chunks;
-}
-async function treeSitterToStyledText2(content, filetype, syntaxStyle, client, options) {
-  const result = await client.highlightOnce(content, filetype);
-  if (result.highlights && result.highlights.length > 0 || options?.baseHighlight) {
-    const chunks = treeSitterToTextChunks2(content, result.highlights ?? [], syntaxStyle, {
-      enabled: options?.conceal?.enabled ?? true,
-      baseHighlight: options?.baseHighlight
-    });
-    return new StyledText2(chunks);
-  } else {
-    const defaultStyle = syntaxStyle.mergeStyles("default");
-    const chunks = [
-      {
-        __isChunk: true,
-        text: content,
-        fg: defaultStyle.fg,
-        bg: defaultStyle.bg,
-        attributes: defaultStyle.attributes
-      }
-    ];
-    return new StyledText2(chunks);
-  }
-}
-
 // src/lib/data-paths.ts
 import os from "os";
 import path from "path";
@@ -5480,7 +5475,6 @@ class DataPathsManager2 extends EventEmitter3 {
 function getDataPaths2() {
   return singleton("data-paths-opentui", () => new DataPathsManager2);
 }
-
 // src/lib/tree-sitter/resolve-ft.ts
 import path2 from "node:path";
 var extensionToFiletype2 = new Map([
@@ -5709,7 +5703,6 @@ async function destroyTreeSitterClient2() {
   destroySingleton(TREE_SITTER_CLIENT_KEY);
   await client2.destroy();
 }
-
 // src/lib/extmarks.ts
 var states = new WeakMap;
 function bufferState(editBuffer) {
@@ -5852,7 +5845,6 @@ class ExtmarksController2 {
 function createExtmarksController2(editBuffer, editorView) {
   return new ExtmarksController2(editBuffer, editorView);
 }
-
 // src/lib/terminal-palette.ts
 var SYSTEM_CLOCK = new SystemClock2;
 registerEnvVar2({
@@ -6181,7 +6173,6 @@ function buildTerminalPaletteSignature2(colors) {
     normalized.defaultBackground.toInts().join(",")
   ].join("|");
 }
-
 // src/lib/paste.ts
 var PASTE_TEXT_DECODER = new TextDecoder;
 var ANSI_SEQUENCES = /(?:\x1b\[|\x9b)[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]?|(?:\x1b[P\]X^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)?|\x1b[\x20-\x2f]*[\x30-\x7e]?/g;
@@ -6191,7 +6182,6 @@ function decodePasteBytes2(bytes) {
 function stripAnsiSequences2(text) {
   return text.replace(ANSI_SEQUENCES, "");
 }
-
 // src/lib/host-clipboard.internal.ts
 var DEFAULT_CLIPBOARD_TIMEOUT_MS = 1000;
 var DEFAULT_CLIPBOARD_MAX_BYTES = 8 * 1024 * 1024;
@@ -6832,7 +6822,6 @@ var createRendererClipboardAdapter2 = (renderer) => {
     }
   };
 };
-
 // src/lib/detect-links.ts
 var URL_SCOPES = ["markup.link.url", "string.special.url"];
 var HTTP_URL_PREFIX = /https?:\/\//i;
@@ -6994,11 +6983,6 @@ function detectLinks2(chunks, context) {
   }
   return linkedChunks;
 }
-// src/session-buffer.ts
-function acquireSessionBufferLease2(lib, context, session, which, frame = null) {
-  return frame ? lib.sceneFrameAcquireBufferLease(context, session, frame, which) : lib.sessionAcquireBufferLease(context, session, which);
-}
-
 // src/lib/buffer-access.ts
 function withBufferAccess(lib, context, lease, callback) {
   try {
@@ -7058,6 +7042,11 @@ function withLazyBufferAccess(snapshot, callback, validate) {
   } finally {
     active = false;
   }
+}
+
+// src/session-buffer.ts
+function acquireSessionBufferLease2(lib, context, session, which, frame = null) {
+  return frame ? lib.sceneFrameAcquireBufferLease(context, session, frame, which) : lib.sessionAcquireBufferLease(context, session, which);
 }
 
 // src/buffer.ts
@@ -7706,10 +7695,6 @@ class OptimizedBuffer2 {
     this.drawChecked({ operation: "char", char, x, y, foreground: fg, background: bg, attributes });
   }
 }
-
-// src/Renderable.ts
-import { EventEmitter as EventEmitter4 } from "events";
-import util from "node:util";
 
 // src/lib/renderable.validations.ts
 function validateOptions(id, options) {
@@ -11307,6 +11292,31 @@ function createTimeline2(options = {}, renderer) {
   return timeline;
 }
 
+// src/renderer.ts
+import { appendFileSync, writeFileSync } from "node:fs";
+import { Writable as Writable3 } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
+
+// src/ansi.ts
+var ANSI = {
+  switchToAlternateScreen: "\x1B[?1049h",
+  switchToMainScreen: "\x1B[?1049l",
+  reset: "\x1B[0m",
+  resetScrollRegion: "\x1B[r",
+  home: "\x1B[H",
+  clearScreen: "\x1B[2J",
+  clearSavedLines: "\x1B[3J",
+  scrollDown: (lines) => `\x1B[${lines}T`,
+  scrollIntoHistory: (lines) => `\x1B[65535H${`
+`.repeat(Math.min(lines, 4000))}${lines > 4000 ? `\x1B[${lines - 4000}S` : ""}`,
+  moveCursor: (row, col) => `\x1B[${row};${col}H`,
+  moveCursorAndClear: (row, col) => `\x1B[${row};${col}H\x1B[J`,
+  setRgbBackground: (r, g, b) => `\x1B[48;2;${r};${g};${b}m`,
+  resetBackground: "\x1B[49m",
+  bracketedPasteStart: "\x1B[200~",
+  bracketedPasteEnd: "\x1B[201~"
+};
+
 // src/renderables/Box.ts
 function isGapType(value) {
   if (value === undefined) {
@@ -12113,6 +12123,9 @@ class TextBufferRenderable2 extends Renderable2 {
   onAttributesChanged(newAttributes) {}
 }
 
+// src/renderables/ScrollBoxParts.ts
+import { EventEmitter as EventEmitter6 } from "events";
+
 // src/renderables/Slider.ts
 var defaultThumbBackgroundColor = RGBA2.fromHex("#9a9ea3");
 var defaultTrackBackgroundColor = RGBA2.fromHex("#252527");
@@ -12795,7 +12808,6 @@ function scrollUnitSize2(bar, unit) {
 }
 
 // src/renderables/ScrollBoxParts.ts
-import { EventEmitter as EventEmitter6 } from "events";
 class ScrollBoxPart extends EventEmitter6 {
   box;
   constructor(box, event) {
@@ -16887,6 +16899,615 @@ class NativeSession2 {
   }
 }
 
+// src/NativeScene.ts
+var maxLayoutRounds = 8;
+var maxHostRequests = 65536;
+
+class NativeLifecyclePasses extends Set {
+  order = new WeakMap;
+  nextOrder = 0;
+  work;
+  add(renderable) {
+    if (!this.order.has(renderable))
+      this.order.set(renderable, ++this.nextOrder);
+    this.refresh(renderable);
+    return this;
+  }
+  refresh(renderable) {
+    const order = this.order.get(renderable);
+    if (order === undefined)
+      return;
+    const active = renderable._needsLifecyclePass();
+    if (active === super.has(renderable))
+      return;
+    if (!active) {
+      super.delete(renderable);
+      return;
+    }
+    super.add(renderable);
+    const work = this.work;
+    if (!work || order <= work.order)
+      return;
+    let low = work.index;
+    let high = work.pending.length;
+    while (low < high) {
+      const middle = low + high >>> 1;
+      if (work.pending[middle].order < order)
+        low = middle + 1;
+      else
+        high = middle;
+    }
+    if (work.pending[low]?.order !== order)
+      work.pending.splice(low, 0, { renderable, order });
+  }
+  delete(renderable) {
+    this.order.delete(renderable);
+    return super.delete(renderable);
+  }
+  clear() {
+    super.clear();
+    this.order = new WeakMap;
+  }
+  *iteratePending() {
+    if (this.work)
+      throw new Error("Native scene lifecycle pass is already active");
+    if (this.size === 0)
+      return;
+    const work = {
+      pending: Array.from(this, (renderable) => ({ renderable, order: this.order.get(renderable) })),
+      index: 0,
+      order: 0
+    };
+    work.pending.sort((a, b) => a.order - b.order);
+    this.work = work;
+    try {
+      while (work.index < work.pending.length) {
+        const next = work.pending[work.index++];
+        work.order = next.order;
+        if (this.has(next.renderable) && this.order.get(next.renderable) === next.order)
+          yield next.renderable;
+      }
+    } finally {
+      this.work = undefined;
+    }
+  }
+}
+
+class NativeScene {
+  driver;
+  renderer;
+  get resourceContext() {
+    return this.driver.resourceContext;
+  }
+  lifecyclePasses = new NativeLifecyclePasses;
+  cleanupOwners = new Set;
+  nodes = new Map;
+  paintedFrame = null;
+  paintRecording;
+  destroyed = false;
+  destroying = false;
+  layoutRevision = 0;
+  staging = new SceneStaging;
+  yogaHost;
+  constructor(driver, renderer) {
+    this.driver = driver;
+    this.renderer = renderer;
+    this.yogaHost = driver.renderLib.getYogaHost();
+  }
+  get frame() {
+    return this.paintedFrame;
+  }
+  get observedLayoutRevision() {
+    if (this.yogaHost.inCallback || this.destroyed || this.driver.disposed)
+      return;
+    return this.layoutRevision;
+  }
+  get stopped() {
+    return this.destroyed || this.destroying || this.driver.disposed || this.renderer.isDestroyed;
+  }
+  changeLayout() {
+    this.layoutRevision = this.layoutRevision === Number.MAX_SAFE_INTEGER ? 0 : this.layoutRevision + 1;
+  }
+  get hasStagedMutations() {
+    return this.staging.pending;
+  }
+  flushStaged() {
+    if (this.destroyed || this.driver.disposed) {
+      this.staging.clear();
+      this.yogaHost.forgetScene(this);
+      return;
+    }
+    if (!this.staging.pending)
+      return;
+    try {
+      this.driver.renderLib.sceneFlush(this.driver.context, this.staging);
+    } catch (error) {
+      if (!(error instanceof NativeError2) || error.status !== -12 /* SessionClosed */)
+        throw error;
+      this.staging.clear();
+    } finally {
+      if (!this.staging.pending)
+        this.yogaHost.forgetScene(this);
+    }
+  }
+  getRenderables() {
+    return this.nodes.values();
+  }
+  assertAlive() {
+    if (this.destroyed || this.driver.disposed)
+      throw new Error("Native scene is destroyed");
+  }
+  createNode(renderable, options) {
+    this.yogaHost.assertMutable();
+    this.assertAlive();
+    if (this.destroying)
+      throw new Error("Native scene is being destroyed");
+    const kind = renderable.nativeIntegration.kind;
+    if (options.enableLayout === false)
+      throw new Error("Native scene requires Yoga layout");
+    const handle = this.driver.renderLib.sceneCreateNode(this.driver.context, this.driver.session, kind, renderable.num);
+    try {
+      renderable._bindSceneHandle(handle);
+      this.nodes.set(renderable.num, renderable);
+    } catch (error) {
+      try {
+        this.driver.renderLib.sceneDestroyNode(this.driver.context, handle);
+      } catch {}
+      throw error;
+    }
+  }
+  moveNode(child, parent, index) {
+    const handle = child._getSceneHandle(this);
+    const parentHandle = parent?._getSceneHandle(this) ?? null;
+    this.driver.renderLib.sceneMoveNode(this.driver.context, handle, parentHandle, index);
+    this.changeLayout();
+  }
+  setViewport(content, viewport) {
+    this.flushStaged();
+    this.driver.renderLib.sceneSetViewport(this.driver.context, content._getSceneHandle(this), viewport ? viewport._getSceneHandle(this) : null);
+  }
+  setFocus(renderable, focused) {
+    this.flushStaged();
+    this.driver.renderLib.sceneSetFocus(this.driver.context, renderable._getSceneHandle(this), focused);
+  }
+  destroyNode(renderable) {
+    renderable.assertMutable();
+    const handle = renderable._getSceneHandle(this);
+    let flushFailure;
+    try {
+      this.flushStaged();
+    } catch (error) {
+      flushFailure = { error };
+    }
+    try {
+      this.driver.renderLib.sceneDestroyNode(this.driver.context, handle);
+      this.staging.discard(handle);
+      if (!this.staging.pending)
+        this.yogaHost.forgetScene(this);
+      this.changeLayout();
+      renderable._releaseSceneHandle();
+      this.nodes.delete(renderable.num);
+      this.renderer.unregisterLifecyclePass(renderable);
+    } catch (error) {
+      if (flushFailure) {
+        throw new AggregateError([flushFailure.error, error], "Native scene flush and node cleanup both failed");
+      }
+      throw error;
+    }
+    if (flushFailure)
+      throw flushFailure.error;
+  }
+  setHooks(renderable, flags, generation, initialWidth, initialHeight) {
+    this.flushStaged();
+    this.driver.renderLib.sceneSetHooks(this.driver.context, renderable._getSceneHandle(this), flags, generation, initialWidth, initialHeight);
+  }
+  setStyle(node, group, kind, edge, unit, value, flags = 0) {
+    this.yogaHost.assertMutable();
+    const handle = node._getSceneHandle(this);
+    if (this.staging.full)
+      this.flushStaged();
+    if (this.staging.stageStyle(this.driver.context, handle, group, kind, edge, unit, value, flags)) {
+      this.yogaHost.stageScene(this);
+    }
+  }
+  getStyle(node, group, kind, edge) {
+    const handle = node._getSceneHandle(this);
+    this.flushStaged();
+    return this.driver.renderLib.sceneGetStyle(this.driver.context, handle, group, kind, edge);
+  }
+  setMeasureFunc(node, measure) {
+    this.flushStaged();
+    this.driver.renderLib.sceneSetMeasure(this.driver.context, node._getSceneHandle(this), measure);
+  }
+  hasMeasureFunc(node) {
+    this.flushStaged();
+    return this.driver.renderLib.sceneHasMeasure(this.driver.context, node._getSceneHandle(this));
+  }
+  reachesHooks(node) {
+    this.flushStaged();
+    return this.driver.renderLib.sceneReachesHooks(this.driver.context, node._getSceneHandle(this));
+  }
+  painted(node) {
+    this.flushStaged();
+    return this.driver.renderLib.scenePainted(this.driver.context, node._getSceneHandle(this));
+  }
+  markDirty(node) {
+    this.flushStaged();
+    this.driver.renderLib.sceneMarkDirty(this.driver.context, node._getSceneHandle(this));
+  }
+  setPositions(node, mask, units, values) {
+    const edgeMaskMax = (1 << Edge2.Bottom + 1) - 1;
+    if (!Number.isInteger(mask) || mask < 0 || mask > edgeMaskMax)
+      throw new RangeError("Scene position mask must use four edges");
+    for (let edge = 0;edge <= Edge2.Bottom; edge++) {
+      if ((mask & 1 << edge) !== 0)
+        SceneStaging.checkStyleValue(NativeStyleGroup.Value, values[edge]);
+    }
+    for (let edge = 0;edge <= Edge2.Bottom; edge++) {
+      if ((mask & 1 << edge) === 0)
+        continue;
+      this.setStyle(node, NativeStyleGroup.Value, YogaValueKind.Position, edge, units[edge], values[edge], NativeStyleFlags.None);
+    }
+  }
+  setPaint(renderable, paint) {
+    this.yogaHost.assertMutable();
+    const handle = renderable._getSceneHandle(this);
+    if (this.staging.full)
+      this.flushStaged();
+    if (this.staging.stagePaint(this.driver.context, handle, paint, renderable))
+      this.yogaHost.stageScene(this);
+    const { translateX = renderable.translateX, translateY = renderable.translateY } = paint;
+    if (translateX !== renderable.translateX || translateY !== renderable.translateY)
+      this.changeLayout();
+  }
+  setBackground(renderable, color) {
+    this.yogaHost.assertMutable();
+    const handle = renderable._getSceneHandle(this);
+    if (this.staging.full)
+      this.flushStaged();
+    if (this.staging.stageBackground(this.driver.context, handle, color, renderable))
+      this.yogaHost.stageScene(this);
+  }
+  setFillDimsImages(renderable, on) {
+    this.flushStaged();
+    this.driver.renderLib.sceneSetFillDimsImages(this.driver.context, renderable._getSceneHandle(this), on);
+  }
+  setBoxDetails(renderable, details) {
+    this.flushStaged();
+    this.driver.renderLib.sceneSetBoxDetails(this.driver.context, renderable._getSceneHandle(this), details);
+  }
+  setBoxBorderStyle(renderable, style, sides) {
+    this.setPaint(renderable, { borderStyle: style, border: sides, resetBorderCharacters: true });
+  }
+  setText(renderable, content) {
+    this.flushStaged();
+    const node = renderable._getSceneHandle(this);
+    if (typeof content === "string") {
+      this.driver.renderLib.sceneSetText(this.driver.context, node, this.driver.renderLib.encoder.encode(content));
+    } else {
+      this.driver.renderLib.sceneSetStyledText(this.driver.context, node, content);
+    }
+  }
+  textNode(renderable) {
+    this.flushStaged();
+    return renderable._getSceneHandle(this);
+  }
+  textByteAt(renderable, x, y) {
+    return this.driver.renderLib.sceneGetTextByteAt(this.driver.context, this.textNode(renderable), x, y);
+  }
+  setTextOptions(renderable, options) {
+    this.flushStaged();
+    this.driver.renderLib.sceneSetTextOptions(this.driver.context, renderable._getSceneHandle(this), options);
+  }
+  setSlider(renderable, options) {
+    this.flushStaged();
+    this.driver.renderLib.sceneSetSlider(this.driver.context, renderable._getSceneHandle(this), options);
+  }
+  getSliderThumb(renderable) {
+    this.flushStaged();
+    return this.driver.renderLib.sceneGetSliderThumb(this.driver.context, renderable._getSceneHandle(this));
+  }
+  setArrow(renderable, options) {
+    this.flushStaged();
+    this.driver.renderLib.sceneSetArrow(this.driver.context, renderable._getSceneHandle(this), options);
+  }
+  setImage(renderable, image, fit, protocol, buffer, placementOpacity) {
+    this.flushStaged();
+    const { renderLib: lib, context } = this.driver;
+    lib.sceneSetImage(context, renderable._getSceneHandle(this), image?._getContextHandle(lib, context) ?? null, fit, protocol, buffer?._getSceneHandle(this) ?? null, placementOpacity ?? null);
+  }
+  setVideo(renderable, fit, buffer) {
+    this.flushStaged();
+    const { renderLib: lib, context } = this.driver;
+    lib.sceneSetVideo(context, renderable._getSceneHandle(this), fit, buffer?._getSceneHandle(this) ?? null);
+  }
+  setCrop(renderable, crop) {
+    this.flushStaged();
+    this.driver.renderLib.sceneSetCrop(this.driver.context, renderable._getSceneHandle(this), crop);
+  }
+  videoNode(renderable) {
+    this.flushStaged();
+    return { lib: this.driver.renderLib, context: this.driver.context, node: renderable._getSceneHandle(this) };
+  }
+  setScroll(renderable, options) {
+    this.flushStaged();
+    this.driver.renderLib.sceneSetScroll(this.driver.context, renderable._getSceneHandle(this), options);
+    this.changeLayout();
+  }
+  setScrollArrow(renderable, axis, end, options) {
+    this.flushStaged();
+    this.driver.renderLib.sceneSetScrollArrow(this.driver.context, renderable._getSceneHandle(this), axis, end, options);
+  }
+  scrollTo(renderable, x, y, relativeX, relativeY, reapply = false) {
+    this.flushStaged();
+    const handle = renderable._getSceneHandle(this);
+    const state = this.driver.renderLib.sceneScrollTo(this.driver.context, handle, x, y, relativeX, relativeY, reapply);
+    this.changeLayout();
+    return state;
+  }
+  scrollRequest(renderable, kind, target, align, inset) {
+    this.flushStaged();
+    const { renderLib: lib, context } = this.driver;
+    const handle = renderable._getSceneHandle(this);
+    const state = lib.sceneScrollRequest(context, handle, kind, target?._getSceneHandle(this) ?? null, align, inset);
+    this.changeLayout();
+    return state;
+  }
+  getScroll(renderable) {
+    this.flushStaged();
+    return this.driver.renderLib.sceneGetScroll(this.driver.context, renderable._getSceneHandle(this));
+  }
+  setEditorView(renderable, view) {
+    this.flushStaged();
+    this.driver.renderLib.sceneSetEditorView(this.driver.context, renderable._getSceneHandle(this), view);
+  }
+  setSurface(renderable, buffer) {
+    this.flushStaged();
+    this.driver.renderLib.sceneSetSurface(this.driver.context, renderable._getSceneHandle(this), buffer?._getSceneHandle(this) ?? null);
+  }
+  setTextView(renderable, view) {
+    this.flushStaged();
+    this.driver.renderLib.sceneSetTextView(this.driver.context, renderable._getSceneHandle(this), view);
+  }
+  setTextViewPaint(renderable, enabled) {
+    this.flushStaged();
+    this.driver.renderLib.sceneSetTextViewPaint(this.driver.context, renderable._getSceneHandle(this), enabled);
+  }
+  setEditorOptions(renderable, options) {
+    this.flushStaged();
+    this.driver.renderLib.sceneSetEditorOptions(this.driver.context, renderable._getSceneHandle(this), options);
+  }
+  getText(renderable) {
+    this.flushStaged();
+    return this.driver.renderLib.sceneGetText(this.driver.context, renderable._getSceneHandle(this));
+  }
+  drawBody(renderable, buffer, x, y) {
+    this.flushStaged();
+    buffer._drawSceneBody(this, renderable._getSceneHandle(this), x, y);
+  }
+  setTextSelection(renderable, operation, bounds, bg, fg) {
+    this.flushStaged();
+    return this.driver.renderLib.sceneSetTextSelection(this.driver.context, renderable._getSceneHandle(this), {
+      operation,
+      anchorX: bounds?.anchorX ?? 0,
+      anchorY: bounds?.anchorY ?? 0,
+      focusX: bounds?.focusX ?? 0,
+      focusY: bounds?.focusY ?? 0,
+      behavior: bounds?.behavior ?? "cell",
+      bg,
+      fg
+    });
+  }
+  getTextSelection(renderable) {
+    this.flushStaged();
+    return this.driver.renderLib.sceneGetTextSelection(this.driver.context, renderable._getSceneHandle(this));
+  }
+  getSelectedText(renderable) {
+    this.flushStaged();
+    return this.driver.renderLib.sceneGetSelectedText(this.driver.context, renderable._getSceneHandle(this));
+  }
+  getTextLineInfo(renderable, firstLine, lineCount) {
+    this.flushStaged();
+    const handle = renderable._getSceneHandle(this);
+    return this.driver.renderLib.sceneGetTextLineInfo(this.driver.context, handle, firstLine, lineCount);
+  }
+  getTextMetrics(renderable) {
+    this.flushStaged();
+    return this.driver.renderLib.sceneGetTextMetrics(this.driver.context, renderable._getSceneHandle(this));
+  }
+  getLayout(node, rawYoga = false) {
+    const handle = node._getSceneHandle(this);
+    this.flushStaged();
+    return this.driver.renderLib.sceneGetLayout(this.driver.context, handle, rawYoga);
+  }
+  measureSnapshot(root) {
+    this.yogaHost.assertMutable();
+    this.assertAlive();
+    if (this.frame)
+      throw new Error("Cannot measure a snapshot during a native scene frame");
+    const owner = this.renderer.root;
+    root._getSceneHandle(this);
+    const attached = root.parent === owner;
+    if (root === owner || root.parent && !attached)
+      throw new Error("Snapshot root belongs to another parent");
+    if (!attached)
+      owner.add(root);
+    try {
+      this.runLifecyclePasses();
+      this.assertAlive();
+      this.flushStaged();
+      try {
+        this.driver.renderLib.sceneMeasureLayout(this.driver.context, this.driver.session, owner._getSceneHandle(this));
+      } finally {
+        this.changeLayout();
+      }
+      return Math.max(1, Math.trunc(this.getLayout(root, true).height));
+    } finally {
+      if (!attached && root.parent === owner)
+        owner.remove(root);
+    }
+  }
+  paint(deltaTime, getPaintOptions) {
+    this.yogaHost.assertMutable();
+    this.assertAlive();
+    if (this.paintedFrame)
+      throw new Error("Native scene is already painting a frame");
+    this.renderer.root._setCurrentRenderable(undefined);
+    this.runLifecyclePasses();
+    this.advancePaint(deltaTime, getPaintOptions);
+  }
+  runLifecyclePasses() {
+    if (this.renderer.root.visible) {
+      let visits = 0;
+      for (const renderable of this.lifecyclePasses.iteratePending()) {
+        if (this.stopped || this.renderer.controlState === "explicit_suspended" /* EXPLICIT_SUSPENDED */)
+          return;
+        if (++visits > maxHostRequests)
+          throw new Error("Native scene lifecycle work limit exceeded");
+        if (!renderable.isDestroyed) {
+          renderable._runLifecyclePass();
+        }
+      }
+    }
+  }
+  advancePaint(deltaTime, getPaintOptions) {
+    let request = null;
+    let recording = null;
+    try {
+      while (!this.stopped) {
+        const options = { ...getPaintOptions(), maxLayoutRounds, maxHostRequests };
+        if (this.stopped || this.renderer.controlState === "explicit_suspended" /* EXPLICIT_SUSPENDED */)
+          return;
+        this.flushStaged();
+        try {
+          request = this.driver.renderLib.sceneFrameStep(this.driver.context, this.driver.session, request, options, recording);
+        } finally {
+          this.changeLayout();
+          this.paintRecording?.recorder.settle();
+        }
+        recording = null;
+        if (request.kind === NativeSceneFrame2.Done) {
+          this.paintedFrame = request;
+          return;
+        }
+        if (!sameHandle(request.session, this.driver.session) || !sameHandle(request.root, this.renderer.root._getSceneHandle(this))) {
+          throw new Error("Native scene returned a stale host request");
+        }
+        if (request.kind === NativeSceneFrame2.Record) {
+          recording = this.recordPaint(request, deltaTime);
+          continue;
+        }
+        const renderable = this.nodes.get(request.num);
+        if (!renderable || renderable.isDestroyed)
+          continue;
+        if (!sameHandle(request.node, renderable._getSceneHandle(this))) {
+          throw new Error("Native scene returned a stale host request");
+        }
+        renderable._runNativeSceneHook(request, deltaTime);
+      }
+    } finally {
+      this.paintRecording?.recorder.settle();
+      if (request && request !== this.paintedFrame)
+        this.cancelAttempt(request);
+    }
+  }
+  cancelAttempt(request) {
+    if (this.driver.disposed)
+      return;
+    this.changeLayout();
+    try {
+      this.driver.renderLib.sceneFrameCancel(this.driver.context, this.driver.session, request.frameId);
+    } catch {}
+  }
+  recordPaint(request, deltaTime) {
+    const { renderLib: lib, context, session } = this.driver;
+    const slots = lib.sceneFrameGetPaintSlots(context, session, request);
+    const paint = this.paintRecording ??= this.createPaintRecording();
+    const revision = this.layoutRevision;
+    paint.recorder.begin(context);
+    try {
+      for (let index = 0;index < slots.length; index++) {
+        if (this.stopped)
+          return null;
+        const slot = slots[index];
+        const renderable = this.nodes.get(slot.num);
+        if (!renderable || renderable.isDestroyed)
+          continue;
+        if (!sameHandle(slot.node, renderable._getSceneHandle(this))) {
+          throw new Error("Native scene returned a stale paint slot");
+        }
+        this.renderer.root._setCurrentRenderable(renderable);
+        renderable._recordNativeScenePaint(slot, index, deltaTime, paint.buffer, paint.recorder, this.layoutRevision === revision ? slot.publicLayout : undefined);
+        this.renderer.root._setCurrentRenderable(undefined);
+      }
+      return paint.recorder.recording;
+    } finally {
+      paint.recorder.end();
+    }
+  }
+  createPaintRecording() {
+    const recorder = new NativePaintRecorder;
+    const { renderLib: lib, context, session } = this.driver;
+    return { recorder, buffer: OptimizedBuffer2.fromRecorder(lib, context, session, recorder) };
+  }
+  commit(force = false) {
+    const frame = this.paintedFrame;
+    if (!frame)
+      throw new Error("Native scene has no painted frame");
+    const result = this.driver.render(force, frame);
+    this.paintedFrame = null;
+    return result;
+  }
+  commitSplit(commits, pinnedRenderOffset, force) {
+    const frame = this.paintedFrame;
+    if (!frame)
+      throw new Error("Native scene has no painted frame");
+    const result = this.driver.renderSplit(frame, commits, pinnedRenderOffset, force);
+    this.paintedFrame = null;
+    return result;
+  }
+  cancelFrame() {
+    const frame = this.paintedFrame;
+    this.paintedFrame = null;
+    if (frame)
+      this.cancelAttempt(frame);
+  }
+  hitTest(x, y, excluded = 0) {
+    this.assertAlive();
+    const id = this.driver.renderLib.sceneHitTest(this.driver.context, this.driver.session, x, y, excluded);
+    const renderable = this.nodes.get(id);
+    return renderable && !renderable.isDestroyed ? id : 0;
+  }
+  destroy() {
+    if (this.destroyed || this.destroying)
+      return;
+    this.yogaHost.assertMutable();
+    this.destroying = true;
+    this.staging.clear();
+    this.yogaHost.forgetScene(this);
+    let failure;
+    try {
+      for (const renderable of this.nodes.values()) {
+        try {
+          renderable.destroyRecursively();
+        } catch (error) {
+          failure ??= { error };
+        }
+      }
+      this.destroyed = this.nodes.size === 0;
+    } finally {
+      this.staging.clear();
+      this.yogaHost.forgetScene(this);
+      this.destroying = false;
+    }
+    if (failure)
+      throw failure.error;
+  }
+}
+function sameHandle(left, right) {
+  return left.contextId === right.contextId && left.slot === right.slot && left.generation === right.generation;
+}
+
 // src/console.ts
 import { EventEmitter as EventEmitter8 } from "events";
 import { Console } from "node:console";
@@ -17258,8 +17879,7 @@ function wrapDisplayCells(text, firstCells, restCells) {
     segment += grapheme;
     cells += width;
   }
-  if (segment.length > 0)
-    segments.push(segment);
+  segments.push(segment);
   return segments;
 }
 
@@ -17547,19 +18167,7 @@ class TerminalConsole2 extends EventEmitter8 {
     }).format(date);
   }
   formatArguments(args) {
-    return args.map((arg) => {
-      if (arg instanceof Error) {
-        const errorProps = arg;
-        return `Error: ${errorProps.message}
-` + (errorProps.stack ? `${errorProps.stack}
-` : "");
-      }
-      try {
-        return util2.inspect(arg, { depth: 2 });
-      } catch (e) {
-        return String(arg);
-      }
-    }).join(" ").replace(/\r\n/g, `
+    return util2.format(...args).replace(/\r\n/g, `
 `).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, (control) => `\\x${control.charCodeAt(0).toString(16).padStart(2, "0")}`);
   }
   resize(width, height) {
@@ -17778,7 +18386,7 @@ class TerminalConsole2 extends EventEmitter8 {
     const callerSource = callerInfo ? `${callerInfo.fileName}:${callerInfo.lineNumber}` : "unknown";
     const prefix = `[${timestamp}] [${level}]` + (this._debugModeEnabled ? ` [${callerSource}]` : "") + " ";
     const formattedArgs = this.formatArguments(args);
-    const initialLines = formattedArgs.split(`
+    const initialLines = formattedArgs.replaceAll("\t", "  ").split(`
 `);
     const cells = Math.max(1, this.consoleWidth - 1);
     const indentedCells = Math.max(1, this.consoleWidth - 1 - INDENT_WIDTH);
@@ -18032,6 +18640,106 @@ class TerminalConsole2 extends EventEmitter8 {
       console.error(`Failed to save console logs:`, error);
     }
   }
+}
+
+// src/renderer.ts
+import { EventEmitter as EventEmitter9 } from "events";
+
+// src/lib/objects-in-viewport.ts
+function getObjectsInViewport(viewport, objects, direction = "column", padding = 10, minTriggerSize = 16) {
+  if (viewport.width <= 0 || viewport.height <= 0) {
+    return [];
+  }
+  if (objects.length === 0) {
+    return [];
+  }
+  if (objects.length < minTriggerSize) {
+    return objects;
+  }
+  const viewportTop = viewport.y - padding;
+  const viewportBottom = viewport.y + viewport.height + padding;
+  const viewportLeft = viewport.x - padding;
+  const viewportRight = viewport.x + viewport.width + padding;
+  const isRow = direction === "row";
+  const children = objects;
+  const totalChildren = children.length;
+  if (totalChildren === 0)
+    return [];
+  const vpStart = isRow ? viewportLeft : viewportTop;
+  const vpEnd = isRow ? viewportRight : viewportBottom;
+  let lo = 0;
+  let hi = totalChildren - 1;
+  let candidate = -1;
+  while (lo <= hi) {
+    const mid = lo + hi >> 1;
+    const c = children[mid];
+    const start = isRow ? c.screenX : c.screenY;
+    const end = isRow ? c.screenX + c.width : c.screenY + c.height;
+    if (end < vpStart) {
+      lo = mid + 1;
+    } else if (start > vpEnd) {
+      hi = mid - 1;
+    } else {
+      candidate = mid;
+      break;
+    }
+  }
+  const visibleChildren = [];
+  if (candidate === -1) {
+    candidate = lo > 0 ? lo - 1 : 0;
+  }
+  const maxLookBehind = 50;
+  let left = candidate;
+  let gapCount = 0;
+  while (left - 1 >= 0) {
+    const prev = children[left - 1];
+    const prevEnd = isRow ? prev.screenX + prev.width : prev.screenY + prev.height;
+    if (prevEnd <= vpStart) {
+      gapCount++;
+      if (gapCount >= maxLookBehind) {
+        break;
+      }
+    } else {
+      gapCount = 0;
+    }
+    left--;
+  }
+  let right = candidate + 1;
+  while (right < totalChildren) {
+    const next = children[right];
+    if ((isRow ? next.screenX : next.screenY) >= vpEnd)
+      break;
+    right++;
+  }
+  for (let i = left;i < right; i++) {
+    const child = children[i];
+    const start = isRow ? child.screenX : child.screenY;
+    const end = isRow ? child.screenX + child.width : child.screenY + child.height;
+    if (end <= vpStart)
+      continue;
+    if (start >= vpEnd)
+      break;
+    if (isRow) {
+      const childBottom = child.screenY + child.height;
+      if (childBottom < viewportTop)
+        continue;
+      const childTop = child.screenY;
+      if (childTop > viewportBottom)
+        continue;
+    } else {
+      const childRight = child.screenX + child.width;
+      if (childRight < viewportLeft)
+        continue;
+      const childLeft = child.screenX;
+      if (childLeft > viewportRight)
+        continue;
+    }
+    visibleChildren.push(child);
+  }
+  if (visibleChildren.length > 1) {
+    visibleChildren.sort((a, b) => a.zIndex > b.zIndex ? 1 : a.zIndex < b.zIndex ? -1 : 0);
+  }
+  return visibleChildren;
 }
 
 // src/renderables/EditBufferRenderable.ts
@@ -19021,740 +19729,6 @@ class EditBufferRenderable2 extends Renderable2 {
     }
     this._ctx.updateSelection(this, cursorX, cursorY, { finishDragging: true });
   }
-}
-
-// src/renderer.ts
-import { appendFileSync, writeFileSync } from "node:fs";
-import { Writable as Writable3 } from "node:stream";
-import { StringDecoder } from "node:string_decoder";
-
-// src/ansi.ts
-var ANSI = {
-  switchToAlternateScreen: "\x1B[?1049h",
-  switchToMainScreen: "\x1B[?1049l",
-  reset: "\x1B[0m",
-  resetScrollRegion: "\x1B[r",
-  home: "\x1B[H",
-  clearScreen: "\x1B[2J",
-  clearSavedLines: "\x1B[3J",
-  scrollDown: (lines) => `\x1B[${lines}T`,
-  scrollIntoHistory: (lines) => `\x1B[65535H${`
-`.repeat(Math.min(lines, 4000))}${lines > 4000 ? `\x1B[${lines - 4000}S` : ""}`,
-  moveCursor: (row, col) => `\x1B[${row};${col}H`,
-  moveCursorAndClear: (row, col) => `\x1B[${row};${col}H\x1B[J`,
-  setRgbBackground: (r, g, b) => `\x1B[48;2;${r};${g};${b}m`,
-  resetBackground: "\x1B[49m",
-  bracketedPasteStart: "\x1B[200~",
-  bracketedPasteEnd: "\x1B[201~"
-};
-
-// src/NativeScene.ts
-var maxLayoutRounds = 8;
-var maxHostRequests = 65536;
-
-class NativeLifecyclePasses extends Set {
-  order = new WeakMap;
-  nextOrder = 0;
-  work;
-  add(renderable) {
-    if (!this.order.has(renderable))
-      this.order.set(renderable, ++this.nextOrder);
-    this.refresh(renderable);
-    return this;
-  }
-  refresh(renderable) {
-    const order = this.order.get(renderable);
-    if (order === undefined)
-      return;
-    const active = renderable._needsLifecyclePass();
-    if (active === super.has(renderable))
-      return;
-    if (!active) {
-      super.delete(renderable);
-      return;
-    }
-    super.add(renderable);
-    const work = this.work;
-    if (!work || order <= work.order)
-      return;
-    let low = work.index;
-    let high = work.pending.length;
-    while (low < high) {
-      const middle = low + high >>> 1;
-      if (work.pending[middle].order < order)
-        low = middle + 1;
-      else
-        high = middle;
-    }
-    if (work.pending[low]?.order !== order)
-      work.pending.splice(low, 0, { renderable, order });
-  }
-  delete(renderable) {
-    this.order.delete(renderable);
-    return super.delete(renderable);
-  }
-  clear() {
-    super.clear();
-    this.order = new WeakMap;
-  }
-  *iteratePending() {
-    if (this.work)
-      throw new Error("Native scene lifecycle pass is already active");
-    if (this.size === 0)
-      return;
-    const work = {
-      pending: Array.from(this, (renderable) => ({ renderable, order: this.order.get(renderable) })),
-      index: 0,
-      order: 0
-    };
-    work.pending.sort((a, b) => a.order - b.order);
-    this.work = work;
-    try {
-      while (work.index < work.pending.length) {
-        const next = work.pending[work.index++];
-        work.order = next.order;
-        if (this.has(next.renderable) && this.order.get(next.renderable) === next.order)
-          yield next.renderable;
-      }
-    } finally {
-      this.work = undefined;
-    }
-  }
-}
-
-class NativeScene {
-  driver;
-  renderer;
-  get resourceContext() {
-    return this.driver.resourceContext;
-  }
-  lifecyclePasses = new NativeLifecyclePasses;
-  cleanupOwners = new Set;
-  nodes = new Map;
-  paintedFrame = null;
-  paintRecording;
-  destroyed = false;
-  destroying = false;
-  layoutRevision = 0;
-  staging = new SceneStaging;
-  yogaHost;
-  constructor(driver, renderer) {
-    this.driver = driver;
-    this.renderer = renderer;
-    this.yogaHost = driver.renderLib.getYogaHost();
-  }
-  get frame() {
-    return this.paintedFrame;
-  }
-  get observedLayoutRevision() {
-    if (this.yogaHost.inCallback || this.destroyed || this.driver.disposed)
-      return;
-    return this.layoutRevision;
-  }
-  get stopped() {
-    return this.destroyed || this.destroying || this.driver.disposed || this.renderer.isDestroyed;
-  }
-  changeLayout() {
-    this.layoutRevision = this.layoutRevision === Number.MAX_SAFE_INTEGER ? 0 : this.layoutRevision + 1;
-  }
-  get hasStagedMutations() {
-    return this.staging.pending;
-  }
-  flushStaged() {
-    if (this.destroyed || this.driver.disposed) {
-      this.staging.clear();
-      this.yogaHost.forgetScene(this);
-      return;
-    }
-    if (!this.staging.pending)
-      return;
-    try {
-      this.driver.renderLib.sceneFlush(this.driver.context, this.staging);
-    } catch (error) {
-      if (!(error instanceof NativeError2) || error.status !== -12 /* SessionClosed */)
-        throw error;
-      this.staging.clear();
-    } finally {
-      if (!this.staging.pending)
-        this.yogaHost.forgetScene(this);
-    }
-  }
-  getRenderables() {
-    return this.nodes.values();
-  }
-  assertAlive() {
-    if (this.destroyed || this.driver.disposed)
-      throw new Error("Native scene is destroyed");
-  }
-  createNode(renderable, options) {
-    this.yogaHost.assertMutable();
-    this.assertAlive();
-    if (this.destroying)
-      throw new Error("Native scene is being destroyed");
-    const kind = renderable.nativeIntegration.kind;
-    if (options.enableLayout === false)
-      throw new Error("Native scene requires Yoga layout");
-    const handle = this.driver.renderLib.sceneCreateNode(this.driver.context, this.driver.session, kind, renderable.num);
-    try {
-      renderable._bindSceneHandle(handle);
-      this.nodes.set(renderable.num, renderable);
-    } catch (error) {
-      try {
-        this.driver.renderLib.sceneDestroyNode(this.driver.context, handle);
-      } catch {}
-      throw error;
-    }
-  }
-  moveNode(child, parent, index) {
-    const handle = child._getSceneHandle(this);
-    const parentHandle = parent?._getSceneHandle(this) ?? null;
-    this.driver.renderLib.sceneMoveNode(this.driver.context, handle, parentHandle, index);
-    this.changeLayout();
-  }
-  setViewport(content, viewport) {
-    this.flushStaged();
-    this.driver.renderLib.sceneSetViewport(this.driver.context, content._getSceneHandle(this), viewport ? viewport._getSceneHandle(this) : null);
-  }
-  setFocus(renderable, focused) {
-    this.flushStaged();
-    this.driver.renderLib.sceneSetFocus(this.driver.context, renderable._getSceneHandle(this), focused);
-  }
-  destroyNode(renderable) {
-    renderable.assertMutable();
-    const handle = renderable._getSceneHandle(this);
-    let flushFailure;
-    try {
-      this.flushStaged();
-    } catch (error) {
-      flushFailure = { error };
-    }
-    try {
-      this.driver.renderLib.sceneDestroyNode(this.driver.context, handle);
-      this.staging.discard(handle);
-      if (!this.staging.pending)
-        this.yogaHost.forgetScene(this);
-      this.changeLayout();
-      renderable._releaseSceneHandle();
-      this.nodes.delete(renderable.num);
-      this.renderer.unregisterLifecyclePass(renderable);
-    } catch (error) {
-      if (flushFailure) {
-        throw new AggregateError([flushFailure.error, error], "Native scene flush and node cleanup both failed");
-      }
-      throw error;
-    }
-    if (flushFailure)
-      throw flushFailure.error;
-  }
-  setHooks(renderable, flags, generation, initialWidth, initialHeight) {
-    this.flushStaged();
-    this.driver.renderLib.sceneSetHooks(this.driver.context, renderable._getSceneHandle(this), flags, generation, initialWidth, initialHeight);
-  }
-  setStyle(node, group, kind, edge, unit, value, flags = 0) {
-    this.yogaHost.assertMutable();
-    const handle = node._getSceneHandle(this);
-    if (this.staging.full)
-      this.flushStaged();
-    if (this.staging.stageStyle(this.driver.context, handle, group, kind, edge, unit, value, flags)) {
-      this.yogaHost.stageScene(this);
-    }
-  }
-  getStyle(node, group, kind, edge) {
-    const handle = node._getSceneHandle(this);
-    this.flushStaged();
-    return this.driver.renderLib.sceneGetStyle(this.driver.context, handle, group, kind, edge);
-  }
-  setMeasureFunc(node, measure) {
-    this.flushStaged();
-    this.driver.renderLib.sceneSetMeasure(this.driver.context, node._getSceneHandle(this), measure);
-  }
-  hasMeasureFunc(node) {
-    this.flushStaged();
-    return this.driver.renderLib.sceneHasMeasure(this.driver.context, node._getSceneHandle(this));
-  }
-  reachesHooks(node) {
-    this.flushStaged();
-    return this.driver.renderLib.sceneReachesHooks(this.driver.context, node._getSceneHandle(this));
-  }
-  painted(node) {
-    this.flushStaged();
-    return this.driver.renderLib.scenePainted(this.driver.context, node._getSceneHandle(this));
-  }
-  markDirty(node) {
-    this.flushStaged();
-    this.driver.renderLib.sceneMarkDirty(this.driver.context, node._getSceneHandle(this));
-  }
-  setPositions(node, mask, units, values) {
-    const edgeMaskMax = (1 << Edge2.Bottom + 1) - 1;
-    if (!Number.isInteger(mask) || mask < 0 || mask > edgeMaskMax)
-      throw new RangeError("Scene position mask must use four edges");
-    for (let edge = 0;edge <= Edge2.Bottom; edge++) {
-      if ((mask & 1 << edge) !== 0)
-        SceneStaging.checkStyleValue(NativeStyleGroup.Value, values[edge]);
-    }
-    for (let edge = 0;edge <= Edge2.Bottom; edge++) {
-      if ((mask & 1 << edge) === 0)
-        continue;
-      this.setStyle(node, NativeStyleGroup.Value, YogaValueKind.Position, edge, units[edge], values[edge], NativeStyleFlags.None);
-    }
-  }
-  setPaint(renderable, paint) {
-    this.yogaHost.assertMutable();
-    const handle = renderable._getSceneHandle(this);
-    if (this.staging.full)
-      this.flushStaged();
-    if (this.staging.stagePaint(this.driver.context, handle, paint, renderable))
-      this.yogaHost.stageScene(this);
-    const { translateX = renderable.translateX, translateY = renderable.translateY } = paint;
-    if (translateX !== renderable.translateX || translateY !== renderable.translateY)
-      this.changeLayout();
-  }
-  setBackground(renderable, color) {
-    this.yogaHost.assertMutable();
-    const handle = renderable._getSceneHandle(this);
-    if (this.staging.full)
-      this.flushStaged();
-    if (this.staging.stageBackground(this.driver.context, handle, color, renderable))
-      this.yogaHost.stageScene(this);
-  }
-  setFillDimsImages(renderable, on) {
-    this.flushStaged();
-    this.driver.renderLib.sceneSetFillDimsImages(this.driver.context, renderable._getSceneHandle(this), on);
-  }
-  setBoxDetails(renderable, details) {
-    this.flushStaged();
-    this.driver.renderLib.sceneSetBoxDetails(this.driver.context, renderable._getSceneHandle(this), details);
-  }
-  setBoxBorderStyle(renderable, style, sides) {
-    this.setPaint(renderable, { borderStyle: style, border: sides, resetBorderCharacters: true });
-  }
-  setText(renderable, content) {
-    this.flushStaged();
-    const node = renderable._getSceneHandle(this);
-    if (typeof content === "string") {
-      this.driver.renderLib.sceneSetText(this.driver.context, node, this.driver.renderLib.encoder.encode(content));
-    } else {
-      this.driver.renderLib.sceneSetStyledText(this.driver.context, node, content);
-    }
-  }
-  textNode(renderable) {
-    this.flushStaged();
-    return renderable._getSceneHandle(this);
-  }
-  textByteAt(renderable, x, y) {
-    return this.driver.renderLib.sceneGetTextByteAt(this.driver.context, this.textNode(renderable), x, y);
-  }
-  setTextOptions(renderable, options) {
-    this.flushStaged();
-    this.driver.renderLib.sceneSetTextOptions(this.driver.context, renderable._getSceneHandle(this), options);
-  }
-  setSlider(renderable, options) {
-    this.flushStaged();
-    this.driver.renderLib.sceneSetSlider(this.driver.context, renderable._getSceneHandle(this), options);
-  }
-  getSliderThumb(renderable) {
-    this.flushStaged();
-    return this.driver.renderLib.sceneGetSliderThumb(this.driver.context, renderable._getSceneHandle(this));
-  }
-  setArrow(renderable, options) {
-    this.flushStaged();
-    this.driver.renderLib.sceneSetArrow(this.driver.context, renderable._getSceneHandle(this), options);
-  }
-  setImage(renderable, image, fit, protocol, buffer, placementOpacity) {
-    this.flushStaged();
-    const { renderLib: lib, context } = this.driver;
-    lib.sceneSetImage(context, renderable._getSceneHandle(this), image?._getContextHandle(lib, context) ?? null, fit, protocol, buffer?._getSceneHandle(this) ?? null, placementOpacity ?? null);
-  }
-  setVideo(renderable, fit, buffer) {
-    this.flushStaged();
-    const { renderLib: lib, context } = this.driver;
-    lib.sceneSetVideo(context, renderable._getSceneHandle(this), fit, buffer?._getSceneHandle(this) ?? null);
-  }
-  setCrop(renderable, crop) {
-    this.flushStaged();
-    this.driver.renderLib.sceneSetCrop(this.driver.context, renderable._getSceneHandle(this), crop);
-  }
-  videoNode(renderable) {
-    this.flushStaged();
-    return { lib: this.driver.renderLib, context: this.driver.context, node: renderable._getSceneHandle(this) };
-  }
-  setScroll(renderable, options) {
-    this.flushStaged();
-    this.driver.renderLib.sceneSetScroll(this.driver.context, renderable._getSceneHandle(this), options);
-    this.changeLayout();
-  }
-  setScrollArrow(renderable, axis, end, options) {
-    this.flushStaged();
-    this.driver.renderLib.sceneSetScrollArrow(this.driver.context, renderable._getSceneHandle(this), axis, end, options);
-  }
-  scrollTo(renderable, x, y, relativeX, relativeY, reapply = false) {
-    this.flushStaged();
-    const handle = renderable._getSceneHandle(this);
-    const state = this.driver.renderLib.sceneScrollTo(this.driver.context, handle, x, y, relativeX, relativeY, reapply);
-    this.changeLayout();
-    return state;
-  }
-  scrollRequest(renderable, kind, target, align, inset) {
-    this.flushStaged();
-    const { renderLib: lib, context } = this.driver;
-    const handle = renderable._getSceneHandle(this);
-    const state = lib.sceneScrollRequest(context, handle, kind, target?._getSceneHandle(this) ?? null, align, inset);
-    this.changeLayout();
-    return state;
-  }
-  getScroll(renderable) {
-    this.flushStaged();
-    return this.driver.renderLib.sceneGetScroll(this.driver.context, renderable._getSceneHandle(this));
-  }
-  setEditorView(renderable, view) {
-    this.flushStaged();
-    this.driver.renderLib.sceneSetEditorView(this.driver.context, renderable._getSceneHandle(this), view);
-  }
-  setSurface(renderable, buffer) {
-    this.flushStaged();
-    this.driver.renderLib.sceneSetSurface(this.driver.context, renderable._getSceneHandle(this), buffer?._getSceneHandle(this) ?? null);
-  }
-  setTextView(renderable, view) {
-    this.flushStaged();
-    this.driver.renderLib.sceneSetTextView(this.driver.context, renderable._getSceneHandle(this), view);
-  }
-  setTextViewPaint(renderable, enabled) {
-    this.flushStaged();
-    this.driver.renderLib.sceneSetTextViewPaint(this.driver.context, renderable._getSceneHandle(this), enabled);
-  }
-  setEditorOptions(renderable, options) {
-    this.flushStaged();
-    this.driver.renderLib.sceneSetEditorOptions(this.driver.context, renderable._getSceneHandle(this), options);
-  }
-  getText(renderable) {
-    this.flushStaged();
-    return this.driver.renderLib.sceneGetText(this.driver.context, renderable._getSceneHandle(this));
-  }
-  drawBody(renderable, buffer, x, y) {
-    this.flushStaged();
-    buffer._drawSceneBody(this, renderable._getSceneHandle(this), x, y);
-  }
-  setTextSelection(renderable, operation, bounds, bg, fg) {
-    this.flushStaged();
-    return this.driver.renderLib.sceneSetTextSelection(this.driver.context, renderable._getSceneHandle(this), {
-      operation,
-      anchorX: bounds?.anchorX ?? 0,
-      anchorY: bounds?.anchorY ?? 0,
-      focusX: bounds?.focusX ?? 0,
-      focusY: bounds?.focusY ?? 0,
-      behavior: bounds?.behavior ?? "cell",
-      bg,
-      fg
-    });
-  }
-  getTextSelection(renderable) {
-    this.flushStaged();
-    return this.driver.renderLib.sceneGetTextSelection(this.driver.context, renderable._getSceneHandle(this));
-  }
-  getSelectedText(renderable) {
-    this.flushStaged();
-    return this.driver.renderLib.sceneGetSelectedText(this.driver.context, renderable._getSceneHandle(this));
-  }
-  getTextLineInfo(renderable, firstLine, lineCount) {
-    this.flushStaged();
-    const handle = renderable._getSceneHandle(this);
-    return this.driver.renderLib.sceneGetTextLineInfo(this.driver.context, handle, firstLine, lineCount);
-  }
-  getTextMetrics(renderable) {
-    this.flushStaged();
-    return this.driver.renderLib.sceneGetTextMetrics(this.driver.context, renderable._getSceneHandle(this));
-  }
-  getLayout(node, rawYoga = false) {
-    const handle = node._getSceneHandle(this);
-    this.flushStaged();
-    return this.driver.renderLib.sceneGetLayout(this.driver.context, handle, rawYoga);
-  }
-  measureSnapshot(root) {
-    this.yogaHost.assertMutable();
-    this.assertAlive();
-    if (this.frame)
-      throw new Error("Cannot measure a snapshot during a native scene frame");
-    const owner = this.renderer.root;
-    root._getSceneHandle(this);
-    const attached = root.parent === owner;
-    if (root === owner || root.parent && !attached)
-      throw new Error("Snapshot root belongs to another parent");
-    if (!attached)
-      owner.add(root);
-    try {
-      this.runLifecyclePasses();
-      this.assertAlive();
-      this.flushStaged();
-      try {
-        this.driver.renderLib.sceneMeasureLayout(this.driver.context, this.driver.session, owner._getSceneHandle(this));
-      } finally {
-        this.changeLayout();
-      }
-      return Math.max(1, Math.trunc(this.getLayout(root, true).height));
-    } finally {
-      if (!attached && root.parent === owner)
-        owner.remove(root);
-    }
-  }
-  paint(deltaTime, getPaintOptions) {
-    this.yogaHost.assertMutable();
-    this.assertAlive();
-    if (this.paintedFrame)
-      throw new Error("Native scene is already painting a frame");
-    this.renderer.root._setCurrentRenderable(undefined);
-    this.runLifecyclePasses();
-    this.advancePaint(deltaTime, getPaintOptions);
-  }
-  runLifecyclePasses() {
-    if (this.renderer.root.visible) {
-      let visits = 0;
-      for (const renderable of this.lifecyclePasses.iteratePending()) {
-        if (this.stopped || this.renderer.controlState === "explicit_suspended" /* EXPLICIT_SUSPENDED */)
-          return;
-        if (++visits > maxHostRequests)
-          throw new Error("Native scene lifecycle work limit exceeded");
-        if (!renderable.isDestroyed) {
-          renderable._runLifecyclePass();
-        }
-      }
-    }
-  }
-  advancePaint(deltaTime, getPaintOptions) {
-    let request = null;
-    let recording = null;
-    try {
-      while (!this.stopped) {
-        const options = { ...getPaintOptions(), maxLayoutRounds, maxHostRequests };
-        if (this.stopped || this.renderer.controlState === "explicit_suspended" /* EXPLICIT_SUSPENDED */)
-          return;
-        this.flushStaged();
-        try {
-          request = this.driver.renderLib.sceneFrameStep(this.driver.context, this.driver.session, request, options, recording);
-        } finally {
-          this.changeLayout();
-          this.paintRecording?.recorder.settle();
-        }
-        recording = null;
-        if (request.kind === NativeSceneFrame2.Done) {
-          this.paintedFrame = request;
-          return;
-        }
-        if (!sameHandle(request.session, this.driver.session) || !sameHandle(request.root, this.renderer.root._getSceneHandle(this))) {
-          throw new Error("Native scene returned a stale host request");
-        }
-        if (request.kind === NativeSceneFrame2.Record) {
-          recording = this.recordPaint(request, deltaTime);
-          continue;
-        }
-        const renderable = this.nodes.get(request.num);
-        if (!renderable || renderable.isDestroyed)
-          continue;
-        if (!sameHandle(request.node, renderable._getSceneHandle(this))) {
-          throw new Error("Native scene returned a stale host request");
-        }
-        renderable._runNativeSceneHook(request, deltaTime);
-      }
-    } finally {
-      this.paintRecording?.recorder.settle();
-      if (request && request !== this.paintedFrame)
-        this.cancelAttempt(request);
-    }
-  }
-  cancelAttempt(request) {
-    if (this.driver.disposed)
-      return;
-    this.changeLayout();
-    try {
-      this.driver.renderLib.sceneFrameCancel(this.driver.context, this.driver.session, request.frameId);
-    } catch {}
-  }
-  recordPaint(request, deltaTime) {
-    const { renderLib: lib, context, session } = this.driver;
-    const slots = lib.sceneFrameGetPaintSlots(context, session, request);
-    const paint = this.paintRecording ??= this.createPaintRecording();
-    const revision = this.layoutRevision;
-    paint.recorder.begin(context);
-    try {
-      for (let index = 0;index < slots.length; index++) {
-        if (this.stopped)
-          return null;
-        const slot = slots[index];
-        const renderable = this.nodes.get(slot.num);
-        if (!renderable || renderable.isDestroyed)
-          continue;
-        if (!sameHandle(slot.node, renderable._getSceneHandle(this))) {
-          throw new Error("Native scene returned a stale paint slot");
-        }
-        this.renderer.root._setCurrentRenderable(renderable);
-        renderable._recordNativeScenePaint(slot, index, deltaTime, paint.buffer, paint.recorder, this.layoutRevision === revision ? slot.publicLayout : undefined);
-        this.renderer.root._setCurrentRenderable(undefined);
-      }
-      return paint.recorder.recording;
-    } finally {
-      paint.recorder.end();
-    }
-  }
-  createPaintRecording() {
-    const recorder = new NativePaintRecorder;
-    const { renderLib: lib, context, session } = this.driver;
-    return { recorder, buffer: OptimizedBuffer2.fromRecorder(lib, context, session, recorder) };
-  }
-  commit(force = false) {
-    const frame = this.paintedFrame;
-    if (!frame)
-      throw new Error("Native scene has no painted frame");
-    const result = this.driver.render(force, frame);
-    this.paintedFrame = null;
-    return result;
-  }
-  commitSplit(commits, pinnedRenderOffset, force) {
-    const frame = this.paintedFrame;
-    if (!frame)
-      throw new Error("Native scene has no painted frame");
-    const result = this.driver.renderSplit(frame, commits, pinnedRenderOffset, force);
-    this.paintedFrame = null;
-    return result;
-  }
-  cancelFrame() {
-    const frame = this.paintedFrame;
-    this.paintedFrame = null;
-    if (frame)
-      this.cancelAttempt(frame);
-  }
-  hitTest(x, y, excluded = 0) {
-    this.assertAlive();
-    const id = this.driver.renderLib.sceneHitTest(this.driver.context, this.driver.session, x, y, excluded);
-    const renderable = this.nodes.get(id);
-    return renderable && !renderable.isDestroyed ? id : 0;
-  }
-  destroy() {
-    if (this.destroyed || this.destroying)
-      return;
-    this.yogaHost.assertMutable();
-    this.destroying = true;
-    this.staging.clear();
-    this.yogaHost.forgetScene(this);
-    let failure;
-    try {
-      for (const renderable of this.nodes.values()) {
-        try {
-          renderable.destroyRecursively();
-        } catch (error) {
-          failure ??= { error };
-        }
-      }
-      this.destroyed = this.nodes.size === 0;
-    } finally {
-      this.staging.clear();
-      this.yogaHost.forgetScene(this);
-      this.destroying = false;
-    }
-    if (failure)
-      throw failure.error;
-  }
-}
-function sameHandle(left, right) {
-  return left.contextId === right.contextId && left.slot === right.slot && left.generation === right.generation;
-}
-
-// src/renderer.ts
-import { EventEmitter as EventEmitter9 } from "events";
-
-// src/lib/objects-in-viewport.ts
-function getObjectsInViewport(viewport, objects, direction = "column", padding = 10, minTriggerSize = 16) {
-  if (viewport.width <= 0 || viewport.height <= 0) {
-    return [];
-  }
-  if (objects.length === 0) {
-    return [];
-  }
-  if (objects.length < minTriggerSize) {
-    return objects;
-  }
-  const viewportTop = viewport.y - padding;
-  const viewportBottom = viewport.y + viewport.height + padding;
-  const viewportLeft = viewport.x - padding;
-  const viewportRight = viewport.x + viewport.width + padding;
-  const isRow = direction === "row";
-  const children = objects;
-  const totalChildren = children.length;
-  if (totalChildren === 0)
-    return [];
-  const vpStart = isRow ? viewportLeft : viewportTop;
-  const vpEnd = isRow ? viewportRight : viewportBottom;
-  let lo = 0;
-  let hi = totalChildren - 1;
-  let candidate = -1;
-  while (lo <= hi) {
-    const mid = lo + hi >> 1;
-    const c = children[mid];
-    const start = isRow ? c.screenX : c.screenY;
-    const end = isRow ? c.screenX + c.width : c.screenY + c.height;
-    if (end < vpStart) {
-      lo = mid + 1;
-    } else if (start > vpEnd) {
-      hi = mid - 1;
-    } else {
-      candidate = mid;
-      break;
-    }
-  }
-  const visibleChildren = [];
-  if (candidate === -1) {
-    candidate = lo > 0 ? lo - 1 : 0;
-  }
-  const maxLookBehind = 50;
-  let left = candidate;
-  let gapCount = 0;
-  while (left - 1 >= 0) {
-    const prev = children[left - 1];
-    const prevEnd = isRow ? prev.screenX + prev.width : prev.screenY + prev.height;
-    if (prevEnd <= vpStart) {
-      gapCount++;
-      if (gapCount >= maxLookBehind) {
-        break;
-      }
-    } else {
-      gapCount = 0;
-    }
-    left--;
-  }
-  let right = candidate + 1;
-  while (right < totalChildren) {
-    const next = children[right];
-    if ((isRow ? next.screenX : next.screenY) >= vpEnd)
-      break;
-    right++;
-  }
-  for (let i = left;i < right; i++) {
-    const child = children[i];
-    const start = isRow ? child.screenX : child.screenY;
-    const end = isRow ? child.screenX + child.width : child.screenY + child.height;
-    if (end <= vpStart)
-      continue;
-    if (start >= vpEnd)
-      break;
-    if (isRow) {
-      const childBottom = child.screenY + child.height;
-      if (childBottom < viewportTop)
-        continue;
-      const childTop = child.screenY;
-      if (childTop > viewportBottom)
-        continue;
-    } else {
-      const childRight = child.screenX + child.width;
-      if (childRight < viewportLeft)
-        continue;
-      const childLeft = child.screenX;
-      if (childLeft > viewportRight)
-        continue;
-    }
-    visibleChildren.push(child);
-  }
-  if (visibleChildren.length > 1) {
-    visibleChildren.sort((a, b) => a.zIndex > b.zIndex ? 1 : a.zIndex < b.zIndex ? -1 : 0);
-  }
-  return visibleChildren;
 }
 
 // src/lib/render-geometry.ts
@@ -24530,7 +24504,7 @@ Captured external output:
   }
 }
 
-export { isValidBorderStyle2, parseBorderStyle2, BorderChars2, getBorderFromSides2, getBorderSides2, borderCharsToArray2, BorderCharArrays2, KeyEvent2, PasteEvent2, KeyHandler2, InternalKeyHandler2, fonts2, measureText2, getCharacterPositions2, coordinateToCharacterIndex2, renderFontToFrameBuffer2, hastToStyledText2, SystemClock2, kittyKeyMap, terminalNamedSingleStrokeKeys2, parseKeypress2, LinearScrollAccel2, MacOSScrollAccel2, parseAlign2, parseAlignItems2, parseAlignContent2, parseBoxSizing2, parseDimension2, parseDirection2, parseDisplay2, parseEdge2, parseFlexDirection2, parseGutter2, parseJustify2, parseLayoutMode2, parseLogLevel2, parseMeasureMode2, parseOverflow2, parsePositionType2, parseUnit2, parseWrap2, Selection2, convertGlobalToLocalSelection2, ASCIIFontSelectionHelper2, addDefaultParsers2, TreeSitterClient2, treeSitterToTextChunks2, treeSitterToStyledText2, DataPathsManager2, getDataPaths2, extensionToFiletype2, basenameToFiletype2, extToFiletype2, pathToFiletype2, infoStringToFiletype2, getTreeSitterClient2, destroyTreeSitterClient2, ExtmarksController2, createExtmarksController2, TerminalPalette2, createTerminalPalette2, normalizeTerminalPalette2, buildTerminalPaletteSignature2, decodePasteBytes2, stripAnsiSequences2, createHostClipboard2, createClipboard2, ClipboardTarget2, createRendererClipboardAdapter2, detectLinks2, acquireSessionBufferLease2, ResourceContext2, OptimizedBuffer2, LayoutEvents2, RenderableEvents2, isRenderable2, BaseRenderable2, Renderable2, RootRenderable2, TextBuffer2, TextBufferView2, EditBuffer2, measureEditText2, EditorView2, Timeline2, engine2, getTimelineEngine2, createTimeline2, ANSI, BoxRenderable2, TextBufferRenderable2, SliderRenderable2, ScrollBarRenderable2, ArrowRenderable2, scrollUnitSize2, ScrollBoxWrapper2, ScrollBoxViewport2, ScrollBoxContent2, ScrollBoxBar2, ScrollBoxRenderable2, CodeRenderable2, ImageLoadError2, ImageError2, imageInfo2, NativeImage2, NativeImagePool2, resolveImageRenderProtocol2, checkCrop2, sameCrop2, ImageRenderable2, isTextNodeRenderable2, TextNodeRenderable2, RootTextNodeRenderable2, TextRenderable2, NativeSession2, defaultKeyAliases, mergeKeyAliases, mergeKeyBindings, getKeyBindingAction, buildKeyBindingsMap, capture2, ConsolePosition2, TerminalConsole2, EditBufferRenderableEvents2, isEditBufferRenderable2, EditBufferRenderable2, buildKittyKeyboardFlags2, MouseEvent2, MouseButton2, createCliRenderer2, CliRenderEvents2, RendererControlState2, CliRenderer2 };
+export { isValidBorderStyle2, parseBorderStyle2, BorderChars2, getBorderFromSides2, getBorderSides2, borderCharsToArray2, BorderCharArrays2, KeyEvent2, PasteEvent2, KeyHandler2, InternalKeyHandler2, fonts2, measureText2, getCharacterPositions2, coordinateToCharacterIndex2, renderFontToFrameBuffer2, hastToStyledText2, SystemClock2, kittyKeyMap, terminalNamedSingleStrokeKeys2, parseKeypress2, LinearScrollAccel2, MacOSScrollAccel2, parseAlign2, parseAlignItems2, parseAlignContent2, parseBoxSizing2, parseDimension2, parseDirection2, parseDisplay2, parseEdge2, parseFlexDirection2, parseGutter2, parseJustify2, parseLayoutMode2, parseLogLevel2, parseMeasureMode2, parseOverflow2, parsePositionType2, parseUnit2, parseWrap2, Selection2, convertGlobalToLocalSelection2, ASCIIFontSelectionHelper2, treeSitterToTextChunks2, treeSitterToStyledText2, addDefaultParsers2, TreeSitterClient2, DataPathsManager2, getDataPaths2, extensionToFiletype2, basenameToFiletype2, extToFiletype2, pathToFiletype2, infoStringToFiletype2, getTreeSitterClient2, destroyTreeSitterClient2, ExtmarksController2, createExtmarksController2, TerminalPalette2, createTerminalPalette2, normalizeTerminalPalette2, buildTerminalPaletteSignature2, decodePasteBytes2, stripAnsiSequences2, createHostClipboard2, createClipboard2, ClipboardTarget2, createRendererClipboardAdapter2, detectLinks2, acquireSessionBufferLease2, ResourceContext2, OptimizedBuffer2, LayoutEvents2, RenderableEvents2, isRenderable2, BaseRenderable2, Renderable2, RootRenderable2, TextBuffer2, TextBufferView2, EditBuffer2, measureEditText2, EditorView2, Timeline2, engine2, getTimelineEngine2, createTimeline2, ANSI, BoxRenderable2, TextBufferRenderable2, SliderRenderable2, ScrollBarRenderable2, ArrowRenderable2, scrollUnitSize2, ScrollBoxWrapper2, ScrollBoxViewport2, ScrollBoxContent2, ScrollBoxBar2, ScrollBoxRenderable2, CodeRenderable2, ImageLoadError2, ImageError2, imageInfo2, NativeImage2, NativeImagePool2, resolveImageRenderProtocol2, checkCrop2, sameCrop2, ImageRenderable2, isTextNodeRenderable2, TextNodeRenderable2, RootTextNodeRenderable2, TextRenderable2, NativeSession2, defaultKeyAliases, mergeKeyAliases, mergeKeyBindings, getKeyBindingAction, buildKeyBindingsMap, capture2, ConsolePosition2, TerminalConsole2, EditBufferRenderableEvents2, isEditBufferRenderable2, EditBufferRenderable2, buildKittyKeyboardFlags2, MouseEvent2, MouseButton2, createCliRenderer2, CliRenderEvents2, RendererControlState2, CliRenderer2 };
 
-//# debugId=1C15C00A5F3F99F664756E2164756E21
-//# sourceMappingURL=chunk-node-tmcbcsqe.js.map
+//# debugId=0625BBBE058F526564756E2164756E21
+//# sourceMappingURL=chunk-node-305g2bkp.js.map

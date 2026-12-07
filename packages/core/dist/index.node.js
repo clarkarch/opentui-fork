@@ -155,10 +155,10 @@ import {
   Selection2,
   convertGlobalToLocalSelection2,
   ASCIIFontSelectionHelper2,
-  addDefaultParsers2,
-  TreeSitterClient2,
   treeSitterToTextChunks2,
   treeSitterToStyledText2,
+  addDefaultParsers2,
+  TreeSitterClient2,
   DataPathsManager2,
   getDataPaths2,
   extensionToFiletype2,
@@ -243,7 +243,7 @@ import {
   CliRenderEvents2,
   RendererControlState2,
   CliRenderer2
-} from "./chunk-node-tmcbcsqe.js";
+} from "./chunk-node-305g2bkp.js";
 // src/syntax-style.ts
 var attributeNames = ["bold", "italic", "underline", "dim", "strikethrough"];
 function cloneStyle(style) {
@@ -2368,6 +2368,324 @@ class SlotRenderable extends Renderable2 {
       }
     }
     this._mountedNodes = [...desiredNodes];
+  }
+}
+// src/plugins/tree.ts
+var PLACEMENTS = ["before", "prepend", "append", "after", "replace"];
+var EMPTY = { before: [], prepend: [], append: [], after: [] };
+function slotPathContains(ancestor, path) {
+  return path.startsWith(ancestor + ".");
+}
+function resolveSlotClaims(input) {
+  const suppressed = [];
+  const degraded = [];
+  const winners = new Map;
+  const displaced = [];
+  for (const claim of input.claims) {
+    if (claim.kind !== "replace")
+      continue;
+    if (!input.paths.has(claim.target)) {
+      suppressed.push({ claim });
+      continue;
+    }
+    const prior = winners.get(claim.target);
+    if (prior) {
+      const entry = { claim: prior };
+      suppressed.push(entry);
+      displaced.push(entry);
+    }
+    winners.set(claim.target, claim);
+  }
+  const boundaries = new Map;
+  const containing = (path) => {
+    for (const [boundary, winner] of boundaries)
+      if (slotPathContains(boundary, path))
+        return winner;
+    return;
+  };
+  for (const [path, winner] of [...winners].sort((a, b) => depth(a[0]) - depth(b[0]))) {
+    const outer = containing(path);
+    if (outer)
+      suppressed.push({ claim: winner, by: outer });
+    else
+      boundaries.set(path, winner);
+  }
+  for (const entry of displaced)
+    entry.by = boundaries.get(entry.claim.target) ?? containing(entry.claim.target);
+  const placed = new Map;
+  const bucket = (path) => {
+    let lists = placed.get(path);
+    if (!lists)
+      placed.set(path, lists = { before: [], prepend: [], append: [], after: [] });
+    return lists;
+  };
+  for (const claim of input.claims) {
+    const kind = claim.kind;
+    if (kind === "replace")
+      continue;
+    const inside = kind === "prepend" || kind === "append" ? boundaries.get(claim.target) : undefined;
+    const outer = inside ?? containing(claim.target);
+    if (outer) {
+      suppressed.push({ claim, by: outer });
+      continue;
+    }
+    if (input.paths.has(claim.target)) {
+      bucket(claim.target)[kind].push(claim);
+      continue;
+    }
+    const ancestor = mountedAncestor(claim.target, input.paths);
+    if (ancestor === undefined) {
+      suppressed.push({ claim });
+      continue;
+    }
+    degraded.push({ claim, to: ancestor });
+    bucket(ancestor).append.push(claim);
+  }
+  for (const [path, winner] of boundaries)
+    bucket(path).replace = winner;
+  return { placed, suppressed, degraded };
+}
+function depth(path) {
+  return path.split(".").length;
+}
+function mountedAncestor(path, paths) {
+  for (let index = path.lastIndexOf(".");index !== -1; index = index > 0 ? path.lastIndexOf(".", index - 1) : -1) {
+    const ancestor = path.slice(0, index);
+    if (paths.has(ancestor))
+      return ancestor;
+  }
+  return;
+}
+function checkPath(path) {
+  if (!/^[^.]+(\.[^.]+)*$/.test(path))
+    throw new Error(`"${path}" is not a slot path: a name between dots is empty`);
+  return path;
+}
+function normalizeError2(error) {
+  if (error instanceof Error)
+    return error;
+  if (typeof error === "string")
+    return new Error(error);
+  return new Error(`Unknown plugin error: ${String(error)}`);
+}
+var ignore = () => {};
+
+class SlotTree {
+  options;
+  owners = new Map;
+  ranking = [];
+  mounted = new Map;
+  cached = null;
+  listeners = new Set;
+  batchDepth = 0;
+  pending = false;
+  constructor(options = {}) {
+    this.options = { ...options };
+  }
+  owner(id) {
+    const existing = this.owners.get(id);
+    if (existing)
+      return existing.handle;
+    const state = { id, claims: [], generation: 0, stages: new Set, handle: undefined };
+    const live = () => this.owners.get(id) === state;
+    state.handle = {
+      claim: (claim) => {
+        const entry = this.entry(id, claim);
+        return live() ? this.show(state, entry) : ignore;
+      },
+      stage: () => this.stage(state, live()),
+      reset: () => {
+        if (this.end(state))
+          this.changed();
+      },
+      remove: () => {
+        if (!live())
+          return;
+        this.owners.delete(id);
+        if (this.end(state))
+          this.changed();
+      }
+    };
+    const at = this.ranking.indexOf(id);
+    const next = at === -1 ? undefined : this.ranking.slice(at + 1).find((other) => this.owners.has(other));
+    const owners = [...this.owners];
+    owners.splice(next === undefined ? owners.length : owners.findIndex(([other]) => other === next), 0, [id, state]);
+    this.owners = new Map(owners);
+    return state.handle;
+  }
+  clear() {
+    const states = [...this.owners.values()];
+    this.owners = new Map;
+    if (states.map((state) => this.end(state)).includes(true))
+      this.changed();
+  }
+  order(ids) {
+    this.ranking = [...new Set(ids)];
+    const listed = new Set(this.ranking);
+    const order = this.ranking.filter((id) => this.owners.has(id));
+    let moved = false;
+    const owners = [...this.owners].map(([id, state]) => {
+      if (!listed.has(id))
+        return [id, state];
+      const next = order.shift();
+      moved ||= next !== id;
+      return [next, this.owners.get(next)];
+    });
+    this.owners = new Map(owners);
+    if (moved)
+      this.changed();
+  }
+  entry(owner, claim) {
+    const kinds = PLACEMENTS.filter((kind) => claim[kind] !== undefined);
+    if (kinds.length !== 1)
+      throw new Error(`A slot claim needs exactly one placement, got ${kinds.length}`);
+    const kind = kinds[0];
+    return { owner, kind, target: checkPath(String(claim[kind])), claim };
+  }
+  show(state, entry) {
+    state.claims.push(entry);
+    this.changed();
+    const generation = state.generation;
+    return () => this.drop(state, entry, generation);
+  }
+  drop(state, entry, generation) {
+    const index = state.generation === generation ? state.claims.indexOf(entry) : -1;
+    if (index === -1)
+      return;
+    state.claims.splice(index, 1);
+    this.changed();
+  }
+  end(state) {
+    state.generation += 1;
+    state.stages.clear();
+    return state.claims.splice(0).length > 0;
+  }
+  stage(state, open) {
+    const stage = { held: [], generation: -1, kept: new Map };
+    if (open)
+      state.stages.add(stage);
+    return {
+      claim: (claim) => {
+        const entry = this.entry(state.id, claim);
+        if (!state.stages.has(stage))
+          return ignore;
+        if (!stage.held)
+          return this.show(state, entry);
+        stage.held.push(entry);
+        return () => {
+          if (!stage.held)
+            return this.drop(state, stage.kept.get(entry) ?? entry, stage.generation);
+          const index = stage.held.indexOf(entry);
+          if (index !== -1)
+            stage.held.splice(index, 1);
+        };
+      },
+      commit: () => {
+        if (!state.stages.has(stage) || !stage.held)
+          return;
+        const shown = [...state.claims];
+        const claims = stage.held.map((entry) => {
+          const index = shown.findIndex((old) => old.claim === entry.claim);
+          if (index === -1)
+            return entry;
+          const old = shown.splice(index, 1)[0];
+          stage.kept.set(entry, old);
+          return old;
+        });
+        const same = claims.length === state.claims.length && claims.every((entry, i) => entry === state.claims[i]);
+        state.generation += 1;
+        state.stages = new Set([stage]);
+        state.claims = claims;
+        stage.held = null;
+        stage.generation = state.generation;
+        if (!same)
+          this.changed();
+      },
+      dispose: () => {
+        if (!state.stages.delete(stage) || stage.held)
+          return;
+        state.generation += 1;
+        if (state.claims.splice(0).length > 0)
+          this.changed();
+      }
+    };
+  }
+  mount(path, options = {}) {
+    checkPath(path);
+    if (options.within !== undefined && !slotPathContains(options.within, path)) {
+      throw new Error(`Slot "${path}" is mounted inside "${options.within}" but its path does not extend it`);
+    }
+    const count = this.mounted.get(path) ?? 0;
+    this.mounted.set(path, count + 1);
+    if (count === 0)
+      this.changed();
+    let done = false;
+    return () => {
+      if (done)
+        return;
+      done = true;
+      const left = this.mounted.get(path) - 1;
+      if (left > 0) {
+        this.mounted.set(path, left);
+        return;
+      }
+      this.mounted.delete(path);
+      this.changed();
+    };
+  }
+  resolution() {
+    this.cached ??= resolveSlotClaims({
+      paths: new Set(this.mounted.keys()),
+      claims: [...this.owners.values()].flatMap((state) => state.claims)
+    });
+    return this.cached;
+  }
+  placed(path) {
+    return this.resolution().placed.get(path) ?? EMPTY;
+  }
+  subscribe(listener) {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+  batch(run) {
+    this.batchDepth += 1;
+    try {
+      return run();
+    } finally {
+      this.batchDepth -= 1;
+      if (this.batchDepth === 0 && this.pending) {
+        this.pending = false;
+        this.notify();
+      }
+    }
+  }
+  reportError(claim, path, error, phase = "render") {
+    const event = { owner: claim.owner, path, claim: claim.claim, phase, error: normalizeError2(error) };
+    try {
+      this.options.onError?.(event);
+    } catch (error) {
+      console.error("Error in slot error callback:", error);
+    }
+    return event;
+  }
+  changed() {
+    this.cached = null;
+    if (this.batchDepth > 0) {
+      this.pending = true;
+      return;
+    }
+    this.notify();
+  }
+  notify() {
+    for (const listener of this.listeners) {
+      try {
+        listener();
+      } catch (error) {
+        console.error("Error in slot tree listener:", error);
+      }
+    }
   }
 }
 // src/NativeSpanFeed.ts
@@ -11260,7 +11578,7 @@ class MarkdownRenderable extends Renderable2 {
       shown.gap = shown.width = shown.count = shown.ordinal = undefined;
     }
     for (let at = index + 1;at < end; at++) {
-      if (!this.isHidden(at))
+      if (!this.isHidden(at) && !this._shown[at].renderable)
         this.show(at, undefined, refresh);
       this.afterChange(at, refresh, true);
     }
@@ -12749,6 +13067,7 @@ export {
   SliderRenderable2 as SliderRenderable,
   SlotRegistry,
   SlotRenderable,
+  SlotTree,
   StyledText2 as StyledText,
   SyntaxStyle,
   SystemClock2 as SystemClock,
@@ -12901,6 +13220,7 @@ export {
   resolveCoreSlot,
   resolveImageRenderProtocol2 as resolveImageRenderProtocol,
   resolveRenderLib2 as resolveRenderLib,
+  resolveSlotClaims,
   reverse2 as reverse,
   rgbToHex2 as rgbToHex,
   sameCrop2 as sameCrop,
@@ -12908,6 +13228,7 @@ export {
   setRenderLibPath2 as setRenderLibPath,
   setRenderableProp,
   setupAudio,
+  slotPathContains,
   strikethrough2 as strikethrough,
   stringToStyledText2 as stringToStyledText,
   stripAnsiSequences2 as stripAnsiSequences,
@@ -12921,5 +13242,5 @@ export {
   yellow2 as yellow
 };
 
-//# debugId=6E94F7F2882939FE64756E2164756E21
+//# debugId=6B3E3BB90393997B64756E2164756E21
 //# sourceMappingURL=index.node.js.map

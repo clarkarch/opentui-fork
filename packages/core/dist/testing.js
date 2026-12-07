@@ -4,7 +4,7 @@ import {
   TreeSitterClient2,
   ANSI,
   CliRenderer2
-} from "./chunk-node-tmcbcsqe.js";
+} from "./chunk-node-305g2bkp.js";
 import {
   nativeConstants
 } from "./chunk-node-vnx9xb44.js";
