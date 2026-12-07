@@ -47,6 +47,7 @@ pub mod app;
 pub mod audio;
 pub mod console;
 pub mod error;
+pub mod fonts;
 pub mod host;
 pub mod input;
 pub mod keymap;
@@ -87,6 +88,7 @@ pub use error::{Error, Result, Status};
 pub mod prelude {
     pub use crate::animation::{Easing, Timeline, Tween};
     pub use crate::app::{AnimationTick, App, AppOptions, AppProxy, Cx, HandlerId, Tick, TimerId};
+    pub use crate::fonts::Font;
     pub use crate::input::{
         Event, KeyCode, KeyEvent, Keymap, Modifiers, MouseButton, MouseEvent, MouseEventKind, Shortcut,
     };
@@ -99,10 +101,10 @@ pub mod prelude {
     pub use crate::term::PixelResolution;
     pub use crate::theme::{Theme, ThemeMode};
     pub use crate::widget::{
-        AnyWidget, Code, Column, ColumnWidth, Component, Container, Content, Custom, Diff, DiffView, EditorAction,
-        ExtmarkOptions, Fragment, FrameBuffer, ImageView, Input, LineNumbers, Markdown, Painter, ScrollAction,
-        ScrollBox, Select, SelectAction, SelectOption, Slider, SliderAction, TabSelect, TabSelectAction, Table,
-        TableAction, TerminalView, Text, TextTable, Textarea, VideoEvent, VideoView, View, Widget,
+        AnyWidget, AsciiFont, Code, Column, ColumnWidth, Component, Container, Content, Custom, Diff, DiffView,
+        EditorAction, ExtmarkOptions, Fragment, FrameBuffer, ImageView, Input, LineNumbers, Markdown, Painter,
+        ScrollAction, ScrollBox, Select, SelectAction, SelectOption, Slider, SliderAction, TabSelect, TabSelectAction,
+        Table, TableAction, TerminalView, Text, TextTable, Textarea, VideoEvent, VideoView, View, Widget,
     };
     pub use crate::{Error, Result};
 }

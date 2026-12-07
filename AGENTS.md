@@ -117,6 +117,14 @@ Upstream ships some of its ABI only for Core. The fork binds all of it, so a Rus
 
 `Session::dump_hit_grid` writes `hitgrid_<timestamp>.txt` into the working directory, so `hitgrid_*.txt` is ignored.
 
+### The ASCII fonts
+
+`crate::fonts` carries cfonts' seven banner fonts (GPL-3.0) as data plus an `AsciiFont` widget that draws them into a
+buffer. The data is copied from Core, and `packages/rust/scripts/gen-fonts.py` turns it into `src/fonts/generated.rs`;
+a new font is a `data/*.json` copy, one run of the generator, and a `Font` const. `--check` fails on a stale table, so
+run it with the other generated-file checks. Nothing about the widget is native: it draws cells through `Buffer`, so an
+ABI change is not needed for a font edit.
+
 ## Fork publishing (the `tfm` branch)
 
 This branch is a fork that carries patches upstream does not have. It is published to npm under its own scope,

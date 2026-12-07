@@ -15,6 +15,7 @@
 //! A parent keeps its children alive; a detached widget is destroyed when its last handle drops. Handlers may capture
 //! widget handles, including the widget's own; the app breaks those cycles when it ends.
 
+mod ascii_font;
 mod code;
 mod content;
 mod custom;
@@ -40,6 +41,7 @@ mod textarea;
 mod video;
 mod view;
 
+pub use ascii_font::{AsciiFont, character_positions, coordinate_to_character_index};
 pub use code::Code;
 pub use content::Content;
 pub use custom::{Component, Custom};
