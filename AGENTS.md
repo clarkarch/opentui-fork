@@ -99,6 +99,24 @@ Regenerating the bindings (`bun run generate:abi` in `packages/core`) changes `g
 it; `opentui-sys`'s build script refuses a native library whose header does not match that hash, so a native rebuild
 has to follow an ABI change.
 
+### The rest of the native surface in Rust
+
+Upstream ships some of its ABI only for Core. The fork binds all of it, so a Rust app is not second class:
+
+- `native/image.rs`: `Image::retain`, `clone_into`, `resize`, `extract`, `extend`, `transform`, `composite`,
+  `copy_pixels`, `png`, `take_pixels` with the `ImagePixels` lease, `update_pixels`, and `Image::inspect`, plus the
+  filter, transform, blend, pixel-format, alpha, format, and color-status enums. A produced handle has one owner
+  (`Image::create`), and a lease marks its image stale so `Drop` does not destroy it twice.
+- `Session::hit_test_excluding(x, y, excluded)` is `hit_test` as if one node painted no hits. `Session::paint`
+  already takes the same number as `excluded_hit`, which is how an overlay finds what sits under it.
+- `EmbeddedTerminal::set_cell_size(width, height)` carries the cell pixel geometry the terminal's Kitty placements
+  need; zero keeps an axis.
+- `Node::has_measure`, `Node::painted`, and `Node::reaches_hooks` expose the scene diagnostics.
+- `TextBuffer::range` and `highlights`, `EditBuffer::measure_text` and `highlights`, and `SyntaxStyle::len` cover the
+  text queries. `edit::read_highlights` is the shared double query.
+
+`Session::dump_hit_grid` writes `hitgrid_<timestamp>.txt` into the working directory, so `hitgrid_*.txt` is ignored.
+
 ## Fork publishing (the `tfm` branch)
 
 This branch is a fork that carries patches upstream does not have. It is published to npm under its own scope,

@@ -150,6 +150,18 @@ impl SyntaxStyle {
         })?;
         Ok((id != 0).then_some(id))
     }
+
+    /// How many names the table defines. Replacing a registered name keeps the count.
+    pub fn len(&self) -> Result<u32> {
+        let mut length = 0;
+        let (context, handle) = self.0.raw();
+        check("ot_syntax_style_get_count", unsafe { sys::ot_syntax_style_get_count(context, handle, &mut length) })?;
+        Ok(length)
+    }
+
+    pub fn is_empty(&self) -> Result<bool> {
+        Ok(self.len()? == 0)
+    }
 }
 
 /// The style name of a capture-name list past the group-set bounds: the same in every table.
@@ -184,6 +196,32 @@ impl Highlight {
             r#ref: u32::from(self.tag),
         }
     }
+
+    fn from_raw(raw: &sys::ot_edit_highlight) -> Self {
+        Self {
+            start: raw.start,
+            end: raw.end,
+            style_id: raw.style_id,
+            priority: raw.priority as u8,
+            tag: raw.r#ref as u16,
+        }
+    }
+}
+
+/// Runs a native "zero capacity reports the count" highlight query twice: once for the size, once to copy.
+pub(crate) fn read_highlights(
+    operation: &'static str,
+    mut query: impl FnMut(*mut sys::ot_edit_highlight, u32, &mut u32) -> sys::ot_status,
+) -> Result<Vec<Highlight>> {
+    let mut length = 0;
+    check(operation, query(std::ptr::null_mut(), 0, &mut length))?;
+    if length == 0 {
+        return Ok(Vec::new());
+    }
+    let mut raw = vec![sys::ot_edit_highlight::default(); length as usize];
+    check(operation, query(raw.as_mut_ptr(), length, &mut length))?;
+    raw.truncate(length as usize);
+    Ok(raw.iter().map(Highlight::from_raw).collect())
 }
 
 /// Edit buffer state. Columns and offsets count display cells, not bytes.
@@ -335,6 +373,19 @@ impl EditBuffer {
             TEXT_READS.with(|reads| reads.set(reads.get() + 1));
             sys::ot_edit_buffer_get_text(context, handle, bytes, capacity, length)
         })
+    }
+
+    /// Lays `text` out as [`Self::set_text`] would, without storing it, and reports the display-cell offset at its end:
+    /// the buffer's width method, tab width, and control notation, plus one cell per line break. The text gets the same
+    /// byte limit and UTF-8 validation as `set_text`.
+    pub fn measure_text(&self, text: &str) -> Result<u32> {
+        let length = count("ot_edit_buffer_measure_text", text.len())?;
+        let mut width = 0;
+        let (context, handle) = self.raw();
+        check("ot_edit_buffer_measure_text", unsafe {
+            sys::ot_edit_buffer_measure_text(context, handle, text.as_ptr(), length, &mut width)
+        })?;
+        Ok(width)
     }
 
     /// Returns the cursor's logical line, cell column, and document cell offset (one per newline).
@@ -496,6 +547,7 @@ impl EditBuffer {
         })
     }
 
+    /// Removes every highlight of tag `tag`.
     pub fn remove_highlights(&self, tag: u16) -> Result<()> {
         let (context, handle) = self.raw();
         check("ot_edit_buffer_highlight", unsafe {
@@ -506,6 +558,15 @@ impl EditBuffer {
                 u32::from(tag),
                 std::ptr::null(),
             )
+        })
+    }
+
+    /// The highlights on logical line `line`, in display columns of that line. A multi-line highlight gives one record
+    /// on each line it covers a column of.
+    pub fn highlights(&self, line: u32) -> Result<Vec<Highlight>> {
+        let (context, handle) = self.raw();
+        read_highlights("ot_edit_buffer_get_highlights", |highlights, capacity, length| unsafe {
+            sys::ot_edit_buffer_get_highlights(context, handle, line, highlights, capacity, length)
         })
     }
 

@@ -734,7 +734,7 @@ const Run = struct {
     fn setImage(self: *Run, slot: u8) !void {
         const node = &self.nodes[slot];
         const protocol: u32 = if (self.protocol == .kitty) c.OT_IMAGE_PROTOCOL_KITTY else c.OT_IMAGE_PROTOCOL_SIXEL;
-        try ok(ot.ot_scene_set_image(self.context, &node.handle, &self.pixels.items[node.image], if (node.cover) c.OT_IMAGE_COVER else c.OT_IMAGE_FILL, protocol, null));
+        try ok(ot.ot_scene_set_image(self.context, &node.handle, &self.pixels.items[node.image], if (node.cover) c.OT_IMAGE_COVER else c.OT_IMAGE_FILL, protocol, null, -1.0));
     }
 
     fn detach(self: *Run, slot: u8) !void {

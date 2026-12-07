@@ -10,6 +10,7 @@ mod editor;
 #[cfg(all(test, feature = "tree-sitter"))]
 pub(crate) use editor::{MARK_READS, RULE_CALLS, TEXT_READS};
 mod frame;
+mod image;
 mod markdown;
 mod measure;
 mod node;
@@ -29,6 +30,10 @@ pub use editor::{
 };
 pub use frame::{Capture, Cell, Draft, FrameOptions, Hooks, HostRequest, PaintSlot, RenderOutcome};
 pub(crate) use frame::{Lease, Planes};
+pub use image::{
+    ImageBlend, ImageColorStatus, ImageDescription, ImageFilter, ImageFormat, ImagePixels, ImageTransform, PixelAlpha,
+    PixelFormat,
+};
 pub(crate) use markdown::{MarkdownBlock, MarkdownDoc, MarkdownLeaf, MarkdownOptions, MarkdownResult};
 pub(crate) use measure::resume_measure_panic;
 pub use measure::{Constraint, Measure};
@@ -50,8 +55,8 @@ pub use terminal::{
     TerminalKey, TerminalMouse, TerminalMouseAction, TerminalMouseButton, TerminalViewport,
 };
 pub use text::{
-    Crop, IMAGE_OPACITY_INHERIT, Image, ImageFit, ImageInfo, ImageProtocol, TextBuffer, TextBufferInfo,
-    TextMeasure, TextView, VisualLine,
+    Crop, IMAGE_OPACITY_INHERIT, Image, ImageFit, ImageInfo, ImageProtocol, TextBuffer, TextBufferInfo, TextMeasure,
+    TextView, VisualLine,
 };
 pub(crate) use video::video_path;
 pub use video::{VideoInfo, VideoState};

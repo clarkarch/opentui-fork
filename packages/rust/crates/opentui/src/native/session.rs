@@ -1221,6 +1221,27 @@ impl Session {
         Ok((num != 0).then_some(num))
     }
 
+    /// [`Self::hit_test`] as if the node with public number `excluded` painted no hits. Zero excludes none, and the
+    /// node's descendants still hit, so a drag looks up its targets through its source.
+    pub fn hit_test_excluding(&self, x: i32, y: i32, excluded: u32) -> Result<Option<u32>> {
+        let mut num = 0;
+        let (context, session) = self.raw();
+        check("ot_scene_hit_test_excluding", unsafe {
+            sys::ot_scene_hit_test_excluding(context, session, x, y, excluded, &mut num)
+        })?;
+        Ok((num != 0).then_some(num))
+    }
+
+    /// Applies staged `ot_scene_property_update` records, in stream order, to the scene. Returns how many records
+    /// applied; the first rejected record and its suffix stay unapplied, with no rollback of the accepted prefix.
+    pub fn flush(&self, updates: &[u8]) -> Result<u32> {
+        let byte_count = count("ot_scene_flush", updates.len())?;
+        let mut applied = 0;
+        let context = self.context().as_raw();
+        check("ot_scene_flush", unsafe { sys::ot_scene_flush(context, updates.as_ptr(), byte_count, &mut applied) })?;
+        Ok(applied)
+    }
+
     /// The hyperlink id stored in a presented cell; resolve it with [`Context::link_url`].
     pub fn link_id(&self, x: i32, y: i32) -> Result<Option<u32>> {
         let mut link = 0;
@@ -1309,5 +1330,12 @@ impl Session {
         check("ot_session_update_memory_stats", unsafe {
             sys::ot_session_update_memory_stats(context, session, heap_used, heap_total, array_buffers)
         })
+    }
+
+    /// Writes the presented hit grid to `hitgrid_<timestamp>.txt` in the working directory, one cell per byte and
+    /// best-effort through the Context's I/O: the last digit of each hit token, or `.` for none.
+    pub fn dump_hit_grid(&self) -> Result<()> {
+        let (context, session) = self.raw();
+        check("ot_session_dump_hit_grid", unsafe { sys::ot_session_dump_hit_grid(context, session) })
     }
 }

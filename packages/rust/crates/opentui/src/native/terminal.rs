@@ -222,6 +222,15 @@ impl EmbeddedTerminal {
         })
     }
 
+    /// Sets the host terminal's cell pixel size, which the terminal's own images use to size themselves. Zero keeps
+    /// the current value of that axis.
+    pub fn set_cell_size(&self, width: u32, height: u32) -> Result<()> {
+        let (context, handle) = self.raw();
+        check("ot_embedded_terminal_set_cell_size", unsafe {
+            sys::ot_embedded_terminal_set_cell_size(context, handle, width, height)
+        })
+    }
+
     fn command(&self, command: u32, argument: i32) -> Result<()> {
         let (context, handle) = self.raw();
         check("ot_embedded_terminal_command", unsafe {

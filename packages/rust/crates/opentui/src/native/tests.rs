@@ -1110,6 +1110,9 @@ fn embedded_terminals_parse_output_into_their_screen() -> Result<()> {
     terminal.write(b"\r\nabcdefg")?;
     assert_eq!(composed(&terminal, &buffer)?.text(), "abcde\nfg");
     assert!(terminal.resize(0, 2).is_err());
+    // Cell pixel geometry accepts zero as "keep this axis".
+    terminal.set_cell_size(7, 18)?;
+    terminal.set_cell_size(0, 0)?;
     Ok(())
 }
 
@@ -1218,5 +1221,124 @@ fn embedded_terminals_answer_queries_through_responses() -> Result<()> {
     assert_eq!(responses.len(), TERMINAL_INPUT_BYTES_MAX);
     assert!(responses.chunks(4).all(|reply| reply == b"\x1b[0n"));
     assert!(terminal.drain_responses()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn hit_tests_can_exclude_the_source_node() -> Result<()> {
+    let context = context(5)?;
+    let session = session(&context, 8, 2)?;
+    let root = Node::new(&session, NodeKind::Root, 1)?;
+    let panel = Node::new(&session, NodeKind::Box, 2)?;
+    let label = Node::new(&session, NodeKind::Text, 3)?;
+    panel.insert_into(&root, 0)?;
+    label.insert_into(&panel, 0)?;
+    panel.set_layout(LayoutProperty::FlexGrow(1.0))?;
+    label.set_layout(LayoutProperty::Width(4.into()))?;
+    label.set_layout(LayoutProperty::Height(1.into()))?;
+    label.set_text("hit")?;
+    session.present()?;
+    session.pump_until_quiet(&mut 0)?;
+    // The deepest node hits; excluding it falls back to the panel under it, never to nothing.
+    assert_eq!(session.hit_test(0, 0)?, Some(3));
+    assert_eq!(session.hit_test_excluding(0, 0, 0)?, Some(3));
+    assert_eq!(session.hit_test_excluding(0, 0, 2)?, Some(3));
+    assert_eq!(session.hit_test_excluding(0, 0, 3)?, Some(2));
+    session.dump_hit_grid()?;
+    Ok(())
+}
+
+#[test]
+fn staged_property_records_flush_in_order() -> Result<()> {
+    let context = context(3)?;
+    let session = session(&context, 4, 1)?;
+    let root = Node::new(&session, NodeKind::Root, 1)?;
+    let node = Node::new(&session, NodeKind::Box, 2)?;
+    node.insert_into(&root, 0)?;
+    let record = |fields: u32, payload: &[u8]| {
+        let mut bytes =
+            sys::bytes_of(&sys::ot_scene_property_update { node: node.handle(), fields, size_bytes: 32 }).to_vec();
+        bytes.extend_from_slice(payload);
+        bytes.resize(32, 0);
+        bytes
+    };
+    let opacity = record(sys::OT_SCENE_PROPERTY_OPACITY, &0.5f32.to_ne_bytes());
+    assert_eq!(session.flush(&opacity)?, 1);
+    let both = [record(sys::OT_SCENE_PROPERTY_Z_INDEX, &1i32.to_ne_bytes()), opacity.clone()].concat();
+    assert_eq!(session.flush(&both)?, 2);
+    // The first rejected record stops the batch, and the accepted prefix stays applied.
+    let short = opacity[..20].to_vec();
+    assert_eq!(status(session.flush(&short)), Status::InvalidArgument);
+    assert_eq!(status(session.flush(&[opacity.clone(), short].concat())), Status::InvalidArgument);
+    assert_eq!(session.flush(&[])?, 0);
+    Ok(())
+}
+
+#[test]
+fn node_diagnostics_report_measure_painting_and_hook_reach() -> Result<()> {
+    struct Fixed;
+    impl Measure for Fixed {
+        fn measure(&self, width: Constraint, height: Constraint) -> (f32, f32) {
+            (width.apply(2.0), height.apply(1.0))
+        }
+    }
+
+    let context = context(4)?;
+    let session = session(&context, 4, 1)?;
+    let root = Node::new(&session, NodeKind::Root, 1)?;
+    let leaf = Node::new(&session, NodeKind::Box, 2)?;
+    assert!(!leaf.has_measure()?);
+    let fixed: std::rc::Rc<dyn Measure> = std::rc::Rc::new(Fixed);
+    leaf.set_measure(Some(std::rc::Rc::downgrade(&fixed)))?;
+    assert!(leaf.has_measure()?);
+    leaf.set_measure(None)?;
+    assert!(!leaf.has_measure()?);
+
+    // A detached node is reached by no hooks and painted by no frame.
+    assert!(!leaf.reaches_hooks()?);
+    assert!(!leaf.painted()?);
+    leaf.insert_into(&root, 0)?;
+    leaf.set_layout(LayoutProperty::FlexGrow(1.0))?;
+    assert!(leaf.reaches_hooks()?);
+    session.present()?;
+    session.pump_until_quiet(&mut 0)?;
+    assert!(leaf.painted()?);
+    // The root itself is never painted.
+    assert!(!root.painted()?);
+    leaf.detach()?;
+    assert!(!leaf.reaches_hooks()?);
+    Ok(())
+}
+
+#[test]
+fn buffers_measure_highlights_range_and_name_count() -> Result<()> {
+    let context = context(4)?;
+    let buffer = EditBuffer::new(&context, WidthMethod::Wcwidth)?;
+    buffer.set_tab_width(4)?;
+    // The measurement counts the tab and the line break as `set_text` would lay them out.
+    assert_eq!(buffer.measure_text("a\tb\nc")?, 8);
+    buffer.set_text("ab\ncd", false)?;
+    assert_eq!(buffer.highlights(0)?, Vec::new());
+    let syntax = SyntaxStyle::new(&context)?;
+    assert_eq!(syntax.len()?, 0);
+    let first = syntax.register("one", Style::new().fg(Color::RED))?;
+    syntax.register("two", Style::new().bold())?;
+    syntax.register("one", Style::new().fg(Color::BLUE))?;
+    assert_eq!(syntax.len()?, 2);
+    syntax.register("one", Style::new().fg(Color::RED))?;
+    buffer.highlight(Highlight { start: 0, end: 2, style_id: first, priority: 1, tag: 3 })?;
+    assert_eq!(buffer.highlights(0)?, [Highlight { start: 0, end: 2, style_id: first, priority: 1, tag: 3 }]);
+    assert_eq!(buffer.highlights(1)?, Vec::new());
+
+    let text = TextBuffer::new(&context, WidthMethod::Wcwidth)?;
+    text.set_text("ab\ncd")?;
+    assert_eq!(text.range(4, 5)?, "d");
+    assert_eq!(text.range(1, 4)?, "b\nc");
+    text.set_spans(&["x".fg(Color::RED)])?;
+    // Styled text is stored as a highlight with tag 0, priority 1, and a run-flagged interned style id.
+    let styled = text.highlights(0)?;
+    assert_eq!(styled.len(), 1);
+    assert_eq!((styled[0].start, styled[0].end, styled[0].priority, styled[0].tag), (0, 1, 1, 0));
+    assert_ne!(styled[0].style_id & sys::OT_STYLE_RUN_FLAG, 0);
     Ok(())
 }

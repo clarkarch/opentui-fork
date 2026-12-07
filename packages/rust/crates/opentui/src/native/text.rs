@@ -1,4 +1,5 @@
-use super::editor::{EditorInfo, LayerRun, SyntaxStyle, Viewport};
+use super::editor::{EditorInfo, Highlight, LayerRun, SyntaxStyle, Viewport, read_highlights};
+use super::image::{ImageColorStatus, ImageFormat};
 use super::resource::{Resource, read_string};
 use super::{Context, Node, WidthMethod, WrapMode};
 use crate::error::{Result, check, count};
@@ -151,6 +152,24 @@ impl TextBuffer {
         let (context, handle) = self.raw();
         read_string("ot_text_buffer_get_text", |bytes, capacity, length| unsafe {
             sys::ot_text_buffer_get_text(context, handle, bytes, capacity, length)
+        })
+    }
+
+    /// Reads `start..end` in display columns, counting one per newline. The start snaps back to its grapheme and the
+    /// end forward to include a partly selected one; an empty, reversed, or out-of-document range is empty.
+    pub fn range(&self, start: u32, end: u32) -> Result<String> {
+        let (context, handle) = self.raw();
+        read_string("ot_text_buffer_get_range", |bytes, capacity, length| unsafe {
+            sys::ot_text_buffer_get_range(context, handle, start, end, bytes, capacity, length)
+        })
+    }
+
+    /// The highlights on `line`, in `ADD_LINE` display columns. Styled text set with [`Self::set_spans`] is stored as
+    /// highlights with tag 0 and priority 1, so it appears here too.
+    pub fn highlights(&self, line: u32) -> Result<Vec<Highlight>> {
+        let (context, handle) = self.raw();
+        read_highlights("ot_text_buffer_get_highlights", |highlights, capacity, length| unsafe {
+            sys::ot_text_buffer_get_highlights(context, handle, line, highlights, capacity, length)
         })
     }
 
@@ -449,12 +468,38 @@ impl Crop {
     }
 }
 
-/// Decoded image metadata.
+/// Image metadata, from [`Image::info`] or [`Image::inspect`].
+///
+/// `width` and `height` are the dimensions after EXIF orientation; `source_width` and `source_height` are the stored
+/// ones. An image created from pixels has the same value in both pairs and an [`ImageFormat::Rgba`] format.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ImageInfo {
     pub width: u32,
     pub height: u32,
+    pub source_width: u32,
+    pub source_height: u32,
+    /// The encoded container the image came from, or [`ImageFormat::Rgba`] for pixels.
+    pub format: ImageFormat,
+    pub color_status: ImageColorStatus,
+    /// The EXIF orientation, 1 to 8: 1 is upright, and 5 to 8 swap the axes in `width` and `height`.
+    pub orientation: u32,
     pub has_alpha: bool,
+}
+
+impl ImageInfo {
+    /// Decodes a native metadata record. Unknown format and color status codes become the enum defaults.
+    pub(crate) fn from_raw(raw: &sys::ot_image_info) -> Self {
+        Self {
+            width: raw.width,
+            height: raw.height,
+            source_width: raw.source_width,
+            source_height: raw.source_height,
+            format: ImageFormat::from_raw(raw.format),
+            color_status: ImageColorStatus::from_raw(raw.color_status),
+            orientation: raw.orientation,
+            has_alpha: raw.has_alpha != 0,
+        }
+    }
 }
 
 /// A decoded image owned by a Context.
@@ -464,13 +509,9 @@ pub struct Image(Rc<Resource>);
 impl Image {
     /// Decodes PNG, JPEG, WebP, or GIF bytes (at most 64 MiB, 16384 pixels per side).
     pub fn decode(context: &Context, bytes: &[u8]) -> Result<Self> {
-        let resource = Resource::create(
-            context,
-            "ot_image_decode",
-            ("ot_image_destroy", sys::ot_image_destroy),
-            |context, handle| unsafe { sys::ot_image_decode(context, bytes.as_ptr(), bytes.len() as u64, handle) },
-        )?;
-        Ok(Self(Rc::new(resource)))
+        Self::create(context, "ot_image_decode", |context, handle| unsafe {
+            sys::ot_image_decode(context, bytes.as_ptr(), bytes.len() as u64, handle)
+        })
     }
 
     /// Wraps straight-alpha RGBA8 pixels, `width * height * 4` bytes in rows without padding.
@@ -479,24 +520,28 @@ impl Image {
             operation: "ot_image_create_pixels",
             status: crate::Status::InvalidArgument,
         })?;
-        let resource = Resource::create(
-            context,
-            "ot_image_create_pixels",
-            ("ot_image_destroy", sys::ot_image_destroy),
-            |context, handle| unsafe {
-                sys::ot_image_create_pixels(
-                    context,
-                    pixels.as_ptr(),
-                    pixels.len() as u64,
-                    width,
-                    height,
-                    stride,
-                    sys::OT_IMAGE_RGBA8,
-                    sys::OT_IMAGE_ALPHA_STRAIGHT,
-                    handle,
-                )
-            },
-        )?;
+        Self::create(context, "ot_image_create_pixels", |context, handle| unsafe {
+            sys::ot_image_create_pixels(
+                context,
+                pixels.as_ptr(),
+                pixels.len() as u64,
+                width,
+                height,
+                stride,
+                sys::OT_IMAGE_RGBA8,
+                sys::OT_IMAGE_ALPHA_STRAIGHT,
+                handle,
+            )
+        })
+    }
+
+    /// Runs a native image constructor and takes ownership of the handle it returns.
+    pub(crate) fn create(
+        context: &Context,
+        operation: &'static str,
+        create: impl FnOnce(*mut sys::ot_context, *mut sys::ot_handle) -> sys::ot_status,
+    ) -> Result<Self> {
+        let resource = Resource::create(context, operation, ("ot_image_destroy", sys::ot_image_destroy), create)?;
         Ok(Self(Rc::new(resource)))
     }
 
@@ -504,7 +549,19 @@ impl Image {
         let mut raw = sys::ot_image_info::default();
         let (context, handle) = self.0.raw();
         check("ot_image_get_info", unsafe { sys::ot_image_get_info(context, handle, &mut raw) })?;
-        Ok(ImageInfo { width: raw.width, height: raw.height, has_alpha: raw.has_alpha != 0 })
+        Ok(ImageInfo::from_raw(&raw))
+    }
+
+    pub(crate) fn context(&self) -> &Context {
+        self.0.context()
+    }
+
+    pub(crate) fn raw(&self) -> (*mut sys::ot_context, *const sys::ot_handle) {
+        self.0.raw()
+    }
+
+    pub(crate) fn transfer(&self) {
+        self.0.transfer();
     }
 
     pub(crate) fn handle(&self) -> sys::ot_handle {

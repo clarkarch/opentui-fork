@@ -467,6 +467,33 @@ impl Node {
         check("ot_scene_set_hooks", unsafe { sys::ot_scene_set_hooks(self.context(), &self.handle, &raw) })
     }
 
+    /// Whether a measure provider is registered on this leaf with [`Self::set_measure`].
+    pub fn has_measure(&self) -> Result<bool> {
+        let mut enabled = 0;
+        check("ot_scene_has_measure", unsafe {
+            sys::ot_scene_has_measure(self.context(), &self.handle, &mut enabled)
+        })?;
+        Ok(enabled != 0)
+    }
+
+    /// Whether a frame's hooks reach this node: it is attached under the root, it and its ancestors are shown, and
+    /// each culling ancestor selects its branch at the latest layout's offsets and child count.
+    pub fn reaches_hooks(&self) -> Result<bool> {
+        let mut reached = 0;
+        check("ot_scene_reaches_hooks", unsafe {
+            sys::ot_scene_reaches_hooks(self.context(), &self.handle, &mut reached)
+        })?;
+        Ok(reached != 0)
+    }
+
+    /// Whether the last finished paint painted this node, or the presented frame once a later one is cancelled. The
+    /// root and a node before any frame are never painted.
+    pub fn painted(&self) -> Result<bool> {
+        let mut painted = 0;
+        check("ot_scene_painted", unsafe { sys::ot_scene_painted(self.context(), &self.handle, &mut painted) })?;
+        Ok(painted != 0)
+    }
+
     /// Paints only the direct children that overlap `viewport`. `None` disables filtering.
     pub fn set_viewport(&self, viewport: Option<&Node>) -> Result<()> {
         let viewport = viewport.map_or(std::ptr::null(), |node| &node.handle as *const _);

@@ -1,6 +1,7 @@
 use super::Context;
 use crate::error::{Result, check, cleanup};
 use crate::sys;
+use std::cell::Cell;
 
 type Destroy = unsafe extern "C" fn(*mut sys::ot_context, *const sys::ot_handle) -> sys::ot_status;
 
@@ -10,11 +11,15 @@ pub(crate) struct Resource {
     handle: sys::ot_handle,
     destroy: Destroy,
     name: &'static str,
+    /// Native code consumed the handle, so it must no longer be destroyed.
+    transferred: Cell<bool>,
 }
 
 impl Drop for Resource {
     fn drop(&mut self) {
-        cleanup(self.name, unsafe { (self.destroy)(self.context.as_raw(), &self.handle) });
+        if !self.transferred.get() {
+            cleanup(self.name, unsafe { (self.destroy)(self.context.as_raw(), &self.handle) });
+        }
     }
 }
 
@@ -28,7 +33,18 @@ impl Resource {
     ) -> Result<Self> {
         let mut handle = sys::ot_handle::default();
         check(operation, create(context.as_raw(), &mut handle))?;
-        Ok(Self { context: context.clone(), handle, destroy: destroy.1, name: destroy.0 })
+        Ok(Self {
+            context: context.clone(),
+            handle,
+            destroy: destroy.1,
+            name: destroy.0,
+            transferred: Cell::new(false),
+        })
+    }
+
+    /// Marks the handle stale: native code took it over, so dropping this owner is not a destroy.
+    pub fn transfer(&self) {
+        self.transferred.set(true);
     }
 
     pub fn context(&self) -> &Context {
