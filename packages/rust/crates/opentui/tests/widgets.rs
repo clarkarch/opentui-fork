@@ -408,6 +408,12 @@ fn gui_keymaps_bind_vscode_keys_and_edit() {
         ("ctrl+shift+right", EditorAction::SelectWordForward),
         ("ctrl+backspace", EditorAction::DeleteWordBackward),
         ("ctrl+delete", EditorAction::DeleteWordForward),
+        ("left", EditorAction::MoveLeft),
+        ("right", EditorAction::MoveRight),
+        ("up", EditorAction::MoveUp),
+        ("down", EditorAction::MoveDown),
+        ("backspace", EditorAction::Backspace),
+        ("delete", EditorAction::Delete),
         ("home", EditorAction::LineHomeSmart),
         ("shift+home", EditorAction::SelectLineHomeSmart),
         ("end", EditorAction::LineEnd),
@@ -491,6 +497,21 @@ fn gui_keymaps_bind_vscode_keys_and_edit() {
     app.press("ctrl+c");
     app.press("ctrl+x");
     assert_eq!(input.value(), "    alpha beta");
+
+    // The preset replaces the whole keymap, so the plain editing keys have to
+    // stay bound or they would reach the app: arrows move, Backspace and
+    // Delete erase.
+    let app = TestApp::new(30, 2);
+    let input = Input::new(&app).set_keymap(Input::gui_keymap()).set_value("ab");
+    app.root().add(&input);
+    input.focus();
+    app.press("left");
+    app.type_text("x");
+    assert_eq!(input.value(), "axb");
+    app.press("backspace");
+    assert_eq!(input.value(), "ab");
+    app.press("delete");
+    assert_eq!(input.value(), "a");
 
     // Ctrl+Shift+arrows extend a selection by words in a Textarea.
     let app = TestApp::new(30, 2);

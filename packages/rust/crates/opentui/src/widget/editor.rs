@@ -255,8 +255,9 @@ pub(crate) fn input_keymap() -> Keymap<EditorAction> {
 /// [`Textarea::gui_keymap`](super::Textarea::gui_keymap); `enter` is what Enter runs.
 ///
 /// It leaves out Core's Emacs bindings (`ctrl+k`, `ctrl+u`, `ctrl+w`, `ctrl+e`, `ctrl+d`, `alt+f`, `alt+b`,
-/// `alt+a`, `alt+e`, and the `shift+alt+*` ones). The Super (Cmd) aliases follow the macOS conventions: Cmd+Left and
-/// Cmd+Right go to the line's start and end, and Cmd+Up, Cmd+Down, Cmd+Home and Cmd+End to the buffer's.
+/// `alt+a`, `alt+e`, and the `shift+alt+*` ones) but keeps the plain editing keys: arrows move, and Backspace and
+/// Delete erase. The Super (Cmd) aliases follow the macOS conventions: Cmd+Left and Cmd+Right go to the line's start
+/// and end, and Cmd+Up, Cmd+Down, Cmd+Home and Cmd+End to the buffer's.
 pub(crate) fn gui_editor_keymap(enter: EditorAction) -> Keymap<EditorAction> {
     use EditorAction as A;
     Keymap::new()
@@ -273,6 +274,14 @@ pub(crate) fn gui_editor_keymap(enter: EditorAction) -> Keymap<EditorAction> {
         .bind("ctrl+shift+right", A::SelectWordForward)
         .bind("ctrl+backspace", A::DeleteWordBackward)
         .bind("ctrl+delete", A::DeleteWordForward)
+        .bind("left", A::MoveLeft)
+        .bind("right", A::MoveRight)
+        .bind("up", A::MoveUp)
+        .bind("down", A::MoveDown)
+        .bind("backspace", A::Backspace)
+        .bind("shift+backspace", A::Backspace)
+        .bind("delete", A::Delete)
+        .bind("shift+delete", A::Delete)
         .bind("home", A::LineHomeSmart)
         .bind("shift+home", A::SelectLineHomeSmart)
         .bind("end", A::LineEnd)
