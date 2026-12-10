@@ -1,4 +1,4 @@
-use super::editor::{EditorAction, EditorCore, editor_methods, extmark_methods, input_keymap};
+use super::editor::{EditorAction, EditorCore, editor_methods, extmark_methods, gui_editor_keymap, input_keymap};
 use super::{Element, Widget, keymap_methods};
 use super::{Extmark, ExtmarkId, ExtmarkOptions};
 use crate::app::{App, Cx};
@@ -47,6 +47,13 @@ impl Input {
     /// The key bindings a new input starts with: Core's Input bindings.
     pub fn default_keymap() -> Keymap<EditorAction> {
         input_keymap()
+    }
+
+    /// GUI-style Input bindings, as VSCode and Zed have them: Ctrl+A selects all, Ctrl+C/X/V copy, cut and paste,
+    /// Ctrl+Z undoes, Home is smart, and Super (Cmd) aliases follow macOS conventions. Opt in with
+    /// [`Self::set_keymap`]; a new input keeps Core's bindings. See [`EditorAction`] for what each key does.
+    pub fn gui_keymap() -> Keymap<EditorAction> {
+        gui_editor_keymap(EditorAction::Submit)
     }
 
     keymap_methods!(EditorAction);

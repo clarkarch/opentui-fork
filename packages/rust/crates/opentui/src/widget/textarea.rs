@@ -1,4 +1,4 @@
-use super::editor::{EditorAction, EditorCore, editor_methods, extmark_methods, textarea_keymap};
+use super::editor::{EditorAction, EditorCore, editor_methods, extmark_methods, gui_editor_keymap, textarea_keymap};
 use super::{Element, Widget, keymap_methods};
 use super::{Extmark, ExtmarkId, ExtmarkOptions};
 use crate::app::{App, Cx};
@@ -53,6 +53,13 @@ impl Textarea {
     /// The key bindings a new textarea starts with: Core's Textarea bindings.
     pub fn default_keymap() -> Keymap<EditorAction> {
         textarea_keymap()
+    }
+
+    /// GUI-style Textarea bindings, as VSCode and Zed have them: Ctrl+A selects all, Ctrl+C/X/V copy, cut and paste,
+    /// Ctrl+Z undoes, Home is smart, Enter inserts a line, and Super (Cmd) aliases follow macOS conventions. Opt in
+    /// with [`Self::set_keymap`]; a new textarea keeps Core's bindings. See [`EditorAction`] for what each key does.
+    pub fn gui_keymap() -> Keymap<EditorAction> {
+        gui_editor_keymap(EditorAction::Newline)
     }
 
     keymap_methods!(EditorAction);

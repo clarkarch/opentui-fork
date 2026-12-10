@@ -391,6 +391,121 @@ fn inputs_type_move_delete_and_undo() {
 }
 
 #[test]
+fn gui_keymaps_bind_vscode_keys_and_edit() {
+    use opentui::widget::EditorAction;
+    let input_keys = Input::gui_keymap();
+    for (key, action) in [
+        ("ctrl+a", EditorAction::SelectAll),
+        ("ctrl+c", EditorAction::Copy),
+        ("ctrl+x", EditorAction::Cut),
+        ("ctrl+v", EditorAction::Paste),
+        ("ctrl+z", EditorAction::Undo),
+        ("ctrl+shift+z", EditorAction::Redo),
+        ("ctrl+y", EditorAction::Redo),
+        ("ctrl+left", EditorAction::WordBackward),
+        ("ctrl+right", EditorAction::WordForward),
+        ("ctrl+shift+left", EditorAction::SelectWordBackward),
+        ("ctrl+shift+right", EditorAction::SelectWordForward),
+        ("ctrl+backspace", EditorAction::DeleteWordBackward),
+        ("ctrl+delete", EditorAction::DeleteWordForward),
+        ("home", EditorAction::LineHomeSmart),
+        ("shift+home", EditorAction::SelectLineHomeSmart),
+        ("end", EditorAction::LineEnd),
+        ("shift+end", EditorAction::SelectLineEnd),
+        ("ctrl+home", EditorAction::BufferHome),
+        ("ctrl+end", EditorAction::BufferEnd),
+        ("ctrl+shift+home", EditorAction::SelectBufferHome),
+        ("ctrl+shift+end", EditorAction::SelectBufferEnd),
+        ("shift+left", EditorAction::SelectLeft),
+        ("shift+right", EditorAction::SelectRight),
+        ("shift+up", EditorAction::SelectUp),
+        ("shift+down", EditorAction::SelectDown),
+        ("super+a", EditorAction::SelectAll),
+        ("super+c", EditorAction::Copy),
+        ("super+x", EditorAction::Cut),
+        ("super+v", EditorAction::Paste),
+        ("super+z", EditorAction::Undo),
+        ("super+shift+z", EditorAction::Redo),
+        ("super+left", EditorAction::LineHomeSmart),
+        ("super+right", EditorAction::LineEnd),
+        ("super+up", EditorAction::BufferHome),
+        ("super+down", EditorAction::BufferEnd),
+        ("super+home", EditorAction::BufferHome),
+        ("super+end", EditorAction::BufferEnd),
+        ("enter", EditorAction::Submit),
+    ] {
+        assert_eq!(input_keys.lookup(key), Some(action), "Input {key}");
+    }
+    assert_eq!(Textarea::gui_keymap().lookup("enter"), Some(EditorAction::Newline));
+    // The GUI preset leaves out the Emacs bindings.
+    for key in [
+        "ctrl+k",
+        "ctrl+u",
+        "ctrl+w",
+        "ctrl+e",
+        "ctrl+d",
+        "alt+f",
+        "alt+b",
+        "alt+a",
+        "alt+e",
+        "shift+alt+f",
+        "shift+alt+right",
+    ] {
+        assert_eq!(input_keys.lookup(key), None, "Input {key}");
+    }
+    // New widgets keep Core's bindings: the GUI preset is opt-in.
+    assert_eq!(Input::default_keymap().lookup("ctrl+a"), Some(EditorAction::LineHome));
+    assert_eq!(Input::default_keymap().lookup("ctrl+c"), None);
+    assert_eq!(Textarea::default_keymap().lookup("home"), Some(EditorAction::BufferHome));
+
+    let app = TestApp::new(30, 2);
+    let input = Input::new(&app).set_keymap(Input::gui_keymap()).set_value("    alpha beta");
+    app.root().add(&input);
+    input.focus();
+    // Smart Home toggles between the first non-blank column and column 0.
+    app.press("home");
+    assert_eq!(input.cursor_offset(), 4);
+    app.press("home");
+    assert_eq!(input.cursor_offset(), 0);
+    app.press("home");
+    assert_eq!(input.cursor_offset(), 4);
+    // Ctrl+A selects all, and Copy keeps the text and the selection. TestApp's app has no terminal and is not
+    // headless, so copy_to_clipboard returns false and the clipboard cannot be observed here: the text effects are
+    // what this test checks.
+    app.press("ctrl+a");
+    assert_eq!(input.selected_text(), "    alpha beta");
+    app.press("ctrl+c");
+    assert_eq!((input.value(), input.selected_text()), ("    alpha beta".to_owned(), "    alpha beta".to_owned()));
+    // Cut removes the selection; Undo restores it, and Redo removes it again.
+    app.press("ctrl+x");
+    assert_eq!(input.value(), "");
+    app.press("ctrl+z");
+    assert_eq!(input.value(), "    alpha beta");
+    app.press("ctrl+shift+z");
+    assert_eq!(input.value(), "");
+    app.press("ctrl+z");
+    assert_eq!(input.value(), "    alpha beta");
+    // Without a selection, Copy and Cut do nothing.
+    app.press("left");
+    assert_eq!(input.selected_text(), "");
+    app.press("ctrl+c");
+    app.press("ctrl+x");
+    assert_eq!(input.value(), "    alpha beta");
+
+    // Ctrl+Shift+arrows extend a selection by words in a Textarea.
+    let app = TestApp::new(30, 2);
+    let area = Textarea::new(&app).set_keymap(Textarea::gui_keymap()).set_text("alpha beta gamma");
+    app.root().add(&area);
+    area.focus();
+    app.press("ctrl+home");
+    app.press("ctrl+shift+right");
+    assert_eq!(area.selected_text(), "alpha b");
+    // Ctrl+Shift+Left shrinks the selection back to its anchor.
+    app.press("ctrl+shift+left");
+    assert_eq!(area.selected_text(), "");
+}
+
+#[test]
 fn editors_select_with_shift_and_replace_selection() {
     // Core's rows for the same keys (cell occupancy): a selection covers the cell it started on and the cursor's cell,
     // but not an empty one past the end of a line. A mouse selection grows from the cell at its other end.

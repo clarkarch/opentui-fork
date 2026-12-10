@@ -36,9 +36,12 @@ pub enum EditorAction {
     SelectDown,
     /// The start of the line, or the end of the previous line when already at the start.
     LineHome,
+    /// The first non-blank column of the line, or column 0 when already there: VSCode's smart Home.
+    LineHomeSmart,
     /// The end of the line, or the start of the next line when already at the end.
     LineEnd,
     SelectLineHome,
+    SelectLineHomeSmart,
     SelectLineEnd,
     VisualLineHome,
     VisualLineEnd,
@@ -69,6 +72,10 @@ pub enum EditorAction {
     /// Inserts the system clipboard's text, read with [`App::read_clipboard`]. Unbound by default: the terminal's own
     /// paste command already arrives as a paste, and reaches the user's clipboard over SSH too.
     Paste,
+    /// Copies the selected text with [`App::copy_to_clipboard`]. Does nothing without a selection.
+    Copy,
+    /// Copies the selected text, then deletes it as one undoable edit. Does nothing without a selection.
+    Cut,
 }
 
 /// Adds the extmark methods to an editing widget whose only field is an `Rc<EditorCore>`.
@@ -242,6 +249,55 @@ pub(crate) fn textarea_keymap() -> Keymap<EditorAction> {
 /// Core's Input bindings: the Textarea's, with Enter and line feed submitting.
 pub(crate) fn input_keymap() -> Keymap<EditorAction> {
     textarea_keymap().bind("enter", EditorAction::Submit).bind("linefeed", EditorAction::Submit)
+}
+
+/// GUI editor bindings, VSCode and Zed style, for [`Input::gui_keymap`](super::Input::gui_keymap) and
+/// [`Textarea::gui_keymap`](super::Textarea::gui_keymap); `enter` is what Enter runs.
+///
+/// It leaves out Core's Emacs bindings (`ctrl+k`, `ctrl+u`, `ctrl+w`, `ctrl+e`, `ctrl+d`, `alt+f`, `alt+b`,
+/// `alt+a`, `alt+e`, and the `shift+alt+*` ones). The Super (Cmd) aliases follow the macOS conventions: Cmd+Left and
+/// Cmd+Right go to the line's start and end, and Cmd+Up, Cmd+Down, Cmd+Home and Cmd+End to the buffer's.
+pub(crate) fn gui_editor_keymap(enter: EditorAction) -> Keymap<EditorAction> {
+    use EditorAction as A;
+    Keymap::new()
+        .bind("ctrl+a", A::SelectAll)
+        .bind("ctrl+c", A::Copy)
+        .bind("ctrl+x", A::Cut)
+        .bind("ctrl+v", A::Paste)
+        .bind("ctrl+z", A::Undo)
+        .bind("ctrl+shift+z", A::Redo)
+        .bind("ctrl+y", A::Redo)
+        .bind("ctrl+left", A::WordBackward)
+        .bind("ctrl+right", A::WordForward)
+        .bind("ctrl+shift+left", A::SelectWordBackward)
+        .bind("ctrl+shift+right", A::SelectWordForward)
+        .bind("ctrl+backspace", A::DeleteWordBackward)
+        .bind("ctrl+delete", A::DeleteWordForward)
+        .bind("home", A::LineHomeSmart)
+        .bind("shift+home", A::SelectLineHomeSmart)
+        .bind("end", A::LineEnd)
+        .bind("shift+end", A::SelectLineEnd)
+        .bind("ctrl+home", A::BufferHome)
+        .bind("ctrl+end", A::BufferEnd)
+        .bind("ctrl+shift+home", A::SelectBufferHome)
+        .bind("ctrl+shift+end", A::SelectBufferEnd)
+        .bind("shift+left", A::SelectLeft)
+        .bind("shift+right", A::SelectRight)
+        .bind("shift+up", A::SelectUp)
+        .bind("shift+down", A::SelectDown)
+        .bind("super+a", A::SelectAll)
+        .bind("super+c", A::Copy)
+        .bind("super+x", A::Cut)
+        .bind("super+v", A::Paste)
+        .bind("super+z", A::Undo)
+        .bind("super+shift+z", A::Redo)
+        .bind("super+left", A::LineHomeSmart)
+        .bind("super+right", A::LineEnd)
+        .bind("super+up", A::BufferHome)
+        .bind("super+down", A::BufferEnd)
+        .bind("super+home", A::BufferHome)
+        .bind("super+end", A::BufferEnd)
+        .bind("enter", enter)
 }
 
 pub(crate) struct Colors {
@@ -572,6 +628,25 @@ impl EditorCore {
         }
     }
 
+    /// The first non-blank column of a line, or 0 when the line is blank.
+    fn first_non_blank(&self, row: u32) -> u32 {
+        let Some(Some(start)) = self.report(self.buffer.position(EditQuery::LineStart(row))) else { return 0 };
+        let Some(Some(end)) = self.report(self.buffer.position(EditQuery::EndOfLine)) else { return 0 };
+        let Some(text) = self.report(self.buffer.range(start.offset, end.offset)) else { return 0 };
+        let indent: String = text.chars().take_while(|character| character.is_whitespace()).collect();
+        if indent.len() == text.len() {
+            return 0;
+        }
+        self.report(self.buffer.measure_text(&indent)).unwrap_or(0)
+    }
+
+    /// VSCode's smart Home: to the first non-blank column, or to column 0 when already there.
+    fn line_home_smart(&self) {
+        let (row, col, _) = self.cursor();
+        let column = self.first_non_blank(row);
+        self.report(self.buffer.set_cursor(row, if col == column { 0 } else { column }));
+    }
+
     fn line_end(&self) {
         let (row, col, _) = self.cursor();
         let lines = self.report(self.buffer.info()).map_or(1, |info| info.line_count);
@@ -622,8 +697,10 @@ impl EditorCore {
                 s.report(s.view.move_down());
             }),
             A::LineHome => self.movement(false, Some(false), Self::line_home),
+            A::LineHomeSmart => self.movement(false, Some(false), Self::line_home_smart),
             A::LineEnd => self.movement(false, Some(true), Self::line_end),
             A::SelectLineHome => self.movement(true, None, Self::line_home),
+            A::SelectLineHomeSmart => self.movement(true, None, Self::line_home_smart),
             A::SelectLineEnd => self.movement(true, None, Self::line_end),
             A::VisualLineHome => self.movement(false, Some(false), Self::visual_line_home),
             A::VisualLineEnd => self.movement(false, Some(true), |s| {
@@ -719,6 +796,17 @@ impl EditorCore {
                         editor.paste(cx, &text);
                     }
                 });
+            }
+            A::Copy => {
+                if let Some(text) = self.selected_text() {
+                    cx.app().copy_to_clipboard(&text);
+                }
+            }
+            A::Cut => {
+                if let Some(text) = self.selected_text() {
+                    cx.app().copy_to_clipboard(&text);
+                    self.delete_selection();
+                }
             }
         }
     }
